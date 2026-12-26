@@ -160,68 +160,96 @@ async function syncSourceRegexes() {
     const cands = getCandidates();
     const byName = {};
     cands.forEach((c) => { byName[c.name] = c; });
+    const curName = currentCharName() || '__current__';
+    const modified = readModifiedCards();
+    const legacyDisabled = readDisabledSet();
+    const prevDisabled = (modified[curName] || legacyDisabled || []).slice();
+
     const selected = settings.enabled ? (settings.sources || []).filter((n) => byName[n]) : [];
-    const disabled = readDisabledSet();
     const needDisable = {};
-    const needRestore = {};
     selected.forEach((n) => {
       const c = byName[n];
       if (!c) return;
       if (settings.hideInChat && c.strategy === 'disable') needDisable[n] = c;
-      else needRestore[n] = true;
     });
-    // 之前被我们停用、现在不需要停用的，恢复
-    disabled.forEach((n) => {
+    const needRestore = {};
+    prevDisabled.forEach((n) => {
       if (!needDisable[n]) needRestore[n] = true;
     });
     const wantHide = {};
     Object.keys(needDisable).forEach((n) => { wantHide[hideRegexId(n)] = makeHideRegex(needDisable[n]); });
+
+    // 先算出是否真的需要改动，避免每次切聊天/切回卡都触发一次正则更新
+    let diff = false;
+    Object.keys(needDisable).forEach((n) => {
+      const r = list.find((x) => x && !isManagedRegex(x) && x.script_name === n);
+      if (r && r.enabled !== false) diff = true;
+    });
+    Object.keys(needRestore).forEach((n) => {
+      const r = list.find((x) => x && !isManagedRegex(x) && x.script_name === n);
+      if (r && r.enabled === false) diff = true;
+    });
+    const curManaged = list.filter((r) => r && isManagedRegex(r));
+    const wantIds = Object.keys(wantHide);
+    if (curManaged.length !== wantIds.length) diff = true;
+    curManaged.forEach((r) => {
+      const w = wantHide[String(r.id || '')];
+      if (!w) { diff = true; return; }
+      if (r.find_regex !== w.find_regex || r.replace_string !== '' || r.enabled !== true) diff = true;
+    });
+
     let changed = false;
-    const updater = (l) => {
-      const next = l.slice();
-      // 1) 原正则启用/停用
-      Object.keys(needDisable).forEach((n) => {
-        const i = next.findIndex((r) => r && !isManagedRegex(r) && r.script_name === n);
-        if (i >= 0 && next[i].enabled !== false) {
-          next[i] = Object.assign({}, next[i], { enabled: false });
-          changed = true;
-        }
-      });
-      Object.keys(needRestore).forEach((n) => {
-        const i = next.findIndex((r) => r && !isManagedRegex(r) && r.script_name === n);
-        if (i >= 0 && next[i].enabled === false) {
-          next[i] = Object.assign({}, next[i], { enabled: true });
-          changed = true;
-        }
-      });
-      // 2) 隐藏占位符正则：增/改/删
-      for (let i = next.length - 1; i >= 0; i--) {
-        const r = next[i];
-        if (!r || !isManagedRegex(r)) continue;
-        const id = String(r.id || '');
-        if (!wantHide[id]) {
-          next.splice(i, 1);
-          changed = true;
-        } else {
-          const w = wantHide[id];
-          if (r.find_regex !== w.find_regex || r.replace_string !== '' || r.enabled !== true) {
-            next[i] = Object.assign({}, r, { find_regex: w.find_regex, replace_string: '', enabled: true });
+    if (diff) {
+      await enqueueRegexUpdate(() => updateTavernRegexesWith((l) => {
+        const next = l.slice();
+        Object.keys(needDisable).forEach((n) => {
+          const i = next.findIndex((r) => r && !isManagedRegex(r) && r.script_name === n);
+          if (i >= 0 && next[i].enabled !== false) {
+            next[i] = Object.assign({}, next[i], { enabled: false });
             changed = true;
           }
-          delete wantHide[id];
+        });
+        Object.keys(needRestore).forEach((n) => {
+          const i = next.findIndex((r) => r && !isManagedRegex(r) && r.script_name === n);
+          if (i >= 0 && next[i].enabled === false) {
+            next[i] = Object.assign({}, next[i], { enabled: true });
+            changed = true;
+          }
+        });
+        for (let i = next.length - 1; i >= 0; i--) {
+          const r = next[i];
+          if (!r || !isManagedRegex(r)) continue;
+          const id = String(r.id || '');
+          if (!wantHide[id]) {
+            next.splice(i, 1);
+            changed = true;
+          } else {
+            const w = wantHide[id];
+            if (r.find_regex !== w.find_regex || r.replace_string !== '' || r.enabled !== true) {
+              next[i] = Object.assign({}, r, { find_regex: w.find_regex, replace_string: '', enabled: true });
+              changed = true;
+            }
+            delete wantHide[id];
+          }
         }
-      }
-      Object.keys(wantHide).forEach((id) => {
-        next.push(wantHide[id]);
-        changed = true;
-      });
-      return next;
-    };
-    await enqueueRegexUpdate(() => updateTavernRegexesWith(updater, { type: 'character', name: 'current' }));
-    // 记录我们停用过哪些原正则
+        Object.keys(wantHide).forEach((id) => {
+          next.push(wantHide[id]);
+          changed = true;
+        });
+        return next;
+      }, { type: 'character', name: 'current' }));
+    }
+
+    // 记录这张卡上被我们停用过的原正则（用于关闭脚本时还原）
     const nextDisabled = Object.keys(needDisable);
-    const prev = disabled.slice().sort().join('|');
-    if (prev !== nextDisabled.slice().sort().join('|')) writeDisabledSet(nextDisabled);
+    const prevSorted = prevDisabled.slice().sort().join('|');
+    const nextSorted = nextDisabled.slice().sort().join('|');
+    if (prevSorted !== nextSorted || legacyDisabled.length) {
+      if (nextDisabled.length) modified[curName] = nextDisabled;
+      else delete modified[curName];
+      writeModifiedCards(modified);
+      if (legacyDisabled.length) writeDisabledSet([]);
+    }
     if (changed) later(() => scheduleDockRefresh(120), 120);
   } catch (e) {
     console.warn('[ST-StatusDock] 状态栏来源同步失败', e);

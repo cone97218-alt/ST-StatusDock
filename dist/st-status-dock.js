@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.5.1 | 通用状态栏侧边栏 | built 2026-12-26T19:11:20.828Z */
+/*! ST-StatusDock v0.6.0 | 通用状态栏侧边栏 | built 2026-12-26T19:15:49.926Z */
 (function () {
 'use strict';
-const VERSION = "0.5.1";
+const VERSION = "0.6.0";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -10,6 +10,7 @@ const STYLE_ID = 'st-status-dock-style';
 const LS_KEY = 'st-status-dock:settings:v1';
 const LS_DISABLED = 'st-status-dock:disabled:v1';
 const LS_TAB = 'st-status-dock:tab:v1';
+const LS_MODIFIED = 'st-status-dock:modified:v1';
 const DOCK_PREFIX = 'st-status-dock';
 
 const hostWin = (() => {
@@ -123,6 +124,27 @@ function readDisabledSet() {
 function writeDisabledSet(arr) {
   try {
     hostWin.localStorage.setItem(LS_DISABLED, JSON.stringify(Array.from(new Set(arr.map(String)))));
+  } catch (e) {}
+}
+
+function readModifiedCards() {
+  try {
+    const raw = hostWin.localStorage.getItem(LS_MODIFIED);
+    const o = raw ? JSON.parse(raw) : null;
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return {};
+    const out = {};
+    Object.keys(o).forEach((k) => {
+      if (Array.isArray(o[k])) out[String(k)] = o[k].map(String);
+    });
+    return out;
+  } catch (e) {
+    return {};
+  }
+}
+
+function writeModifiedCards(obj) {
+  try {
+    hostWin.localStorage.setItem(LS_MODIFIED, JSON.stringify(obj && typeof obj === 'object' ? obj : {}));
   } catch (e) {}
 }
 
@@ -540,68 +562,96 @@ async function syncSourceRegexes() {
     const cands = getCandidates();
     const byName = {};
     cands.forEach((c) => { byName[c.name] = c; });
+    const curName = currentCharName() || '__current__';
+    const modified = readModifiedCards();
+    const legacyDisabled = readDisabledSet();
+    const prevDisabled = (modified[curName] || legacyDisabled || []).slice();
+
     const selected = settings.enabled ? (settings.sources || []).filter((n) => byName[n]) : [];
-    const disabled = readDisabledSet();
     const needDisable = {};
-    const needRestore = {};
     selected.forEach((n) => {
       const c = byName[n];
       if (!c) return;
       if (settings.hideInChat && c.strategy === 'disable') needDisable[n] = c;
-      else needRestore[n] = true;
     });
-    // 之前被我们停用、现在不需要停用的，恢复
-    disabled.forEach((n) => {
+    const needRestore = {};
+    prevDisabled.forEach((n) => {
       if (!needDisable[n]) needRestore[n] = true;
     });
     const wantHide = {};
     Object.keys(needDisable).forEach((n) => { wantHide[hideRegexId(n)] = makeHideRegex(needDisable[n]); });
+
+    // 先算出是否真的需要改动，避免每次切聊天/切回卡都触发一次正则更新
+    let diff = false;
+    Object.keys(needDisable).forEach((n) => {
+      const r = list.find((x) => x && !isManagedRegex(x) && x.script_name === n);
+      if (r && r.enabled !== false) diff = true;
+    });
+    Object.keys(needRestore).forEach((n) => {
+      const r = list.find((x) => x && !isManagedRegex(x) && x.script_name === n);
+      if (r && r.enabled === false) diff = true;
+    });
+    const curManaged = list.filter((r) => r && isManagedRegex(r));
+    const wantIds = Object.keys(wantHide);
+    if (curManaged.length !== wantIds.length) diff = true;
+    curManaged.forEach((r) => {
+      const w = wantHide[String(r.id || '')];
+      if (!w) { diff = true; return; }
+      if (r.find_regex !== w.find_regex || r.replace_string !== '' || r.enabled !== true) diff = true;
+    });
+
     let changed = false;
-    const updater = (l) => {
-      const next = l.slice();
-      // 1) 原正则启用/停用
-      Object.keys(needDisable).forEach((n) => {
-        const i = next.findIndex((r) => r && !isManagedRegex(r) && r.script_name === n);
-        if (i >= 0 && next[i].enabled !== false) {
-          next[i] = Object.assign({}, next[i], { enabled: false });
-          changed = true;
-        }
-      });
-      Object.keys(needRestore).forEach((n) => {
-        const i = next.findIndex((r) => r && !isManagedRegex(r) && r.script_name === n);
-        if (i >= 0 && next[i].enabled === false) {
-          next[i] = Object.assign({}, next[i], { enabled: true });
-          changed = true;
-        }
-      });
-      // 2) 隐藏占位符正则：增/改/删
-      for (let i = next.length - 1; i >= 0; i--) {
-        const r = next[i];
-        if (!r || !isManagedRegex(r)) continue;
-        const id = String(r.id || '');
-        if (!wantHide[id]) {
-          next.splice(i, 1);
-          changed = true;
-        } else {
-          const w = wantHide[id];
-          if (r.find_regex !== w.find_regex || r.replace_string !== '' || r.enabled !== true) {
-            next[i] = Object.assign({}, r, { find_regex: w.find_regex, replace_string: '', enabled: true });
+    if (diff) {
+      await enqueueRegexUpdate(() => updateTavernRegexesWith((l) => {
+        const next = l.slice();
+        Object.keys(needDisable).forEach((n) => {
+          const i = next.findIndex((r) => r && !isManagedRegex(r) && r.script_name === n);
+          if (i >= 0 && next[i].enabled !== false) {
+            next[i] = Object.assign({}, next[i], { enabled: false });
             changed = true;
           }
-          delete wantHide[id];
+        });
+        Object.keys(needRestore).forEach((n) => {
+          const i = next.findIndex((r) => r && !isManagedRegex(r) && r.script_name === n);
+          if (i >= 0 && next[i].enabled === false) {
+            next[i] = Object.assign({}, next[i], { enabled: true });
+            changed = true;
+          }
+        });
+        for (let i = next.length - 1; i >= 0; i--) {
+          const r = next[i];
+          if (!r || !isManagedRegex(r)) continue;
+          const id = String(r.id || '');
+          if (!wantHide[id]) {
+            next.splice(i, 1);
+            changed = true;
+          } else {
+            const w = wantHide[id];
+            if (r.find_regex !== w.find_regex || r.replace_string !== '' || r.enabled !== true) {
+              next[i] = Object.assign({}, r, { find_regex: w.find_regex, replace_string: '', enabled: true });
+              changed = true;
+            }
+            delete wantHide[id];
+          }
         }
-      }
-      Object.keys(wantHide).forEach((id) => {
-        next.push(wantHide[id]);
-        changed = true;
-      });
-      return next;
-    };
-    await enqueueRegexUpdate(() => updateTavernRegexesWith(updater, { type: 'character', name: 'current' }));
-    // 记录我们停用过哪些原正则
+        Object.keys(wantHide).forEach((id) => {
+          next.push(wantHide[id]);
+          changed = true;
+        });
+        return next;
+      }, { type: 'character', name: 'current' }));
+    }
+
+    // 记录这张卡上被我们停用过的原正则（用于关闭脚本时还原）
     const nextDisabled = Object.keys(needDisable);
-    const prev = disabled.slice().sort().join('|');
-    if (prev !== nextDisabled.slice().sort().join('|')) writeDisabledSet(nextDisabled);
+    const prevSorted = prevDisabled.slice().sort().join('|');
+    const nextSorted = nextDisabled.slice().sort().join('|');
+    if (prevSorted !== nextSorted || legacyDisabled.length) {
+      if (nextDisabled.length) modified[curName] = nextDisabled;
+      else delete modified[curName];
+      writeModifiedCards(modified);
+      if (legacyDisabled.length) writeDisabledSet([]);
+    }
     if (changed) later(() => scheduleDockRefresh(120), 120);
   } catch (e) {
     console.warn('[ST-StatusDock] 状态栏来源同步失败', e);
@@ -1743,9 +1793,6 @@ function initDock() {
   hookTavernEvent('MESSAGE_SWIPED', refresh);
   hookTavernEvent('MESSAGE_DELETED', refresh);
   hookTavernEvent('mag_variable_update_ended', refresh);
-  hookTavernEvent('CHAT_CHANGED', () => {
-    handleChatChanged();
-  });
 }
 
 function applyDockSetting() {
@@ -1762,7 +1809,7 @@ function applyDockSetting() {
 }
 
 /* ================= 生命周期与清理 ================= */
-const lifecycle = { mounted: false, lastCharName: '', timer: 0 };
+const lifecycle = { mounted: false, lastCharName: '', checkTimer: 0 };
 
 function currentCharName() {
   try {
@@ -1794,7 +1841,9 @@ function isOnMainScreen() {
 async function restoreCardRegexesFor(name) {
   if (!name) return;
   if (typeof updateTavernRegexesWith !== 'function' || typeof getTavernRegexes !== 'function') return;
-  const disabled = readDisabledSet();
+  const modified = readModifiedCards();
+  const legacy = readDisabledSet();
+  const namesToEnable = (modified[name] && modified[name].length ? modified[name] : legacy).slice();
   const tryOne = async (option) => {
     let list = [];
     try {
@@ -1803,25 +1852,19 @@ async function restoreCardRegexesFor(name) {
       return false;
     }
     if (!Array.isArray(list) || !list.length) return false;
-    let touched = false;
     await enqueueRegexUpdate(() => updateTavernRegexesWith((l) => {
       const next = l.slice();
       for (let i = next.length - 1; i >= 0; i--) {
-        if (next[i] && isManagedRegex(next[i])) {
-          next.splice(i, 1);
-          touched = true;
-        }
+        if (next[i] && isManagedRegex(next[i])) next.splice(i, 1);
       }
       for (let i = 0; i < next.length; i++) {
         const r = next[i];
-        if (r && !isManagedRegex(r) && r.enabled === false && disabled.indexOf(String(r.script_name)) >= 0) {
+        if (r && !isManagedRegex(r) && r.enabled === false && namesToEnable.indexOf(String(r.script_name)) >= 0) {
           next[i] = Object.assign({}, r, { enabled: true });
-          touched = true;
         }
       }
       return next;
     }, option));
-    if (touched) writeDisabledSet([]);
     return true;
   };
   let ok = false;
@@ -1829,7 +1872,6 @@ async function restoreCardRegexesFor(name) {
     ok = await tryOne({ type: 'character', name: name });
   } catch (e) {}
   if (!ok) {
-    // 仅当当前仍是同一张卡时才用 current 兜底，避免误改新卡
     const now = currentCharName();
     if (!now || now === name) {
       try {
@@ -1837,6 +1879,35 @@ async function restoreCardRegexesFor(name) {
       } catch (e) {}
     }
   }
+  const map = readModifiedCards();
+  if (map[name]) {
+    delete map[name];
+    writeModifiedCards(map);
+  }
+  if (legacy.length) writeDisabledSet([]);
+}
+
+/* 关闭脚本 / 页面关闭时：把本脚本改过的所有角色卡正则一次性还原 */
+function restoreAllModifiedCards() {
+  const map = readModifiedCards();
+  const names = Object.keys(map);
+  const cur = currentCharName();
+  const legacy = readDisabledSet();
+  if (legacy.length && cur && names.indexOf(cur) < 0) names.push(cur);
+  if (cur && names.indexOf(cur) < 0) names.push(cur);
+  names.forEach((n) => {
+    restoreCardRegexesFor(n);
+  });
+  writeModifiedCards({});
+}
+
+/* 启动时把上次异常退出遗留的其他角色卡改动还原掉 */
+function reconcileModifiedCards() {
+  const map = readModifiedCards();
+  const cur = currentCharName();
+  Object.keys(map).forEach((n) => {
+    if (n !== cur) restoreCardRegexesFor(n);
+  });
 }
 
 function mountDockApp() {
@@ -1891,14 +1962,10 @@ function unmountDockApp() {
   lifecycle.mounted = false;
 }
 
-/* 离开当前角色卡 / 回到主界面：还原正则并清掉所有界面元素 */
+/* 离开当前角色卡 / 回到主界面：只移除界面元素，不动角色卡正则（正则留到关闭脚本时统一还原） */
 function leaveCurrentCard() {
-  const prev = lifecycle.lastCharName;
   if (lifecycle.mounted) unmountDockApp();
-  if (prev) {
-    lifecycle.lastCharName = '';
-    restoreCardRegexesFor(prev);
-  }
+  lifecycle.lastCharName = '';
 }
 
 function handleChatChanged() {
@@ -1909,12 +1976,11 @@ function handleChatChanged() {
     leaveCurrentCard();
     return;
   }
-  // 切到另一张角色卡：先卸载旧卡界面并还原旧卡正则，再为新卡重新挂载
   if (lifecycle.mounted && prev && now && now !== prev) {
+    // 切卡：卸载旧卡界面；旧卡正则保持已应用状态（切回时不用再改一遍），关闭脚本时统一还原
     unmountDockApp();
-    restoreCardRegexesFor(prev);
     lifecycle.lastCharName = '';
-    later(() => syncLifecycle(), 80);
+    later(() => syncLifecycle(), 40);
     return;
   }
   if (!lifecycle.mounted) {
@@ -1933,53 +1999,59 @@ function handleChatChanged() {
 
 function syncLifecycle() {
   if (disposed) return;
-  const main = isOnMainScreen();
-  if (main) {
+  if (isOnMainScreen()) {
     if (lifecycle.mounted || lifecycle.lastCharName) leaveCurrentCard();
     return;
   }
   const now = currentCharName();
   if (lifecycle.mounted && now && lifecycle.lastCharName && now !== lifecycle.lastCharName) {
-    // 事件漏发时的兜底：检测到角色卡已变，按切卡流程清理旧卡并挂载新卡
     handleChatChanged();
     return;
   }
   if (!lifecycle.mounted) {
     mountDockApp();
     lifecycle.lastCharName = now;
-    later(() => {
-      if (!disposed && lifecycle.mounted) syncSourceRegexes();
-    }, 60);
   }
+}
+
+function scheduleLifecycleCheck() {
+  if (disposed || lifecycle.checkTimer) return;
+  lifecycle.checkTimer = later(() => {
+    lifecycle.checkTimer = 0;
+    syncLifecycle();
+  }, 220);
+}
+
+function onLifecycleSignal() {
+  scheduleLifecycleCheck();
 }
 
 function startLifecycle() {
   syncLifecycle();
-  if (!lifecycle.timer) {
-    lifecycle.timer = hostWin.setInterval(() => {
-      if (disposed) return;
-      try {
-        if (hostDoc.hidden) return;
-      } catch (e) {}
-      syncLifecycle();
-    }, 1200);
-  }
-  try {
-    hostWin.addEventListener('pagehide', onHostPageHide);
-  } catch (e) {}
-  try {
-    window.addEventListener('pagehide', onHostPageHide);
-  } catch (e) {}
-  try {
-    hostWin.addEventListener('beforeunload', onHostPageHide);
-  } catch (e) {}
+  reconcileModifiedCards();
+  hookTavernEvent('CHAT_CHANGED', () => {
+    handleChatChanged();
+  });
+  try { hookTavernEvent('CHAT_LOADED', onLifecycleSignal); } catch (e) {}
+  try { hookTavernEvent('CHARACTER_DELETED', onLifecycleSignal); } catch (e) {}
+  try { hostDoc.addEventListener('visibilitychange', onLifecycleSignal, true); } catch (e) {}
+  try { hostWin.addEventListener('focus', onLifecycleSignal); } catch (e) {}
+  try { hostWin.addEventListener('popstate', onLifecycleSignal); } catch (e) {}
+  try { hostDoc.addEventListener('pointerup', onLifecycleSignal, true); } catch (e) {}
+  try { hostWin.addEventListener('pagehide', onHostPageHide); } catch (e) {}
+  try { window.addEventListener('pagehide', onHostPageHide); } catch (e) {}
+  try { hostWin.addEventListener('beforeunload', onHostPageHide); } catch (e) {}
 }
 
 function stopLifecycle() {
-  if (lifecycle.timer) {
-    try { hostWin.clearInterval(lifecycle.timer); } catch (e) {}
-    lifecycle.timer = 0;
+  if (lifecycle.checkTimer) {
+    try { clearLater(lifecycle.checkTimer); } catch (e) {}
+    lifecycle.checkTimer = 0;
   }
+  try { hostDoc.removeEventListener('visibilitychange', onLifecycleSignal, true); } catch (e) {}
+  try { hostWin.removeEventListener('focus', onLifecycleSignal); } catch (e) {}
+  try { hostWin.removeEventListener('popstate', onLifecycleSignal); } catch (e) {}
+  try { hostDoc.removeEventListener('pointerup', onLifecycleSignal, true); } catch (e) {}
   try { hostWin.removeEventListener('pagehide', onHostPageHide); } catch (e) {}
   try { window.removeEventListener('pagehide', onHostPageHide); } catch (e) {}
   try { hostWin.removeEventListener('beforeunload', onHostPageHide); } catch (e) {}
@@ -2086,7 +2158,7 @@ function dispose() {
     stopLifecycle();
   } catch (e) {}
   try {
-    leaveCurrentCard();
+    restoreAllModifiedCards();
   } catch (e) {}
   try {
     unmountDockApp();

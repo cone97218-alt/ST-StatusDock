@@ -4,6 +4,7 @@ const STYLE_ID = 'st-status-dock-style';
 const LS_KEY = 'st-status-dock:settings:v1';
 const LS_DISABLED = 'st-status-dock:disabled:v1';
 const LS_TAB = 'st-status-dock:tab:v1';
+const LS_MODIFIED = 'st-status-dock:modified:v1';
 const DOCK_PREFIX = 'st-status-dock';
 
 const hostWin = (() => {
@@ -117,6 +118,27 @@ function readDisabledSet() {
 function writeDisabledSet(arr) {
   try {
     hostWin.localStorage.setItem(LS_DISABLED, JSON.stringify(Array.from(new Set(arr.map(String)))));
+  } catch (e) {}
+}
+
+function readModifiedCards() {
+  try {
+    const raw = hostWin.localStorage.getItem(LS_MODIFIED);
+    const o = raw ? JSON.parse(raw) : null;
+    if (!o || typeof o !== 'object' || Array.isArray(o)) return {};
+    const out = {};
+    Object.keys(o).forEach((k) => {
+      if (Array.isArray(o[k])) out[String(k)] = o[k].map(String);
+    });
+    return out;
+  } catch (e) {
+    return {};
+  }
+}
+
+function writeModifiedCards(obj) {
+  try {
+    hostWin.localStorage.setItem(LS_MODIFIED, JSON.stringify(obj && typeof obj === 'object' ? obj : {}));
   } catch (e) {}
 }
 

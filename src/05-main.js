@@ -92,7 +92,7 @@ function dispose() {
     stopLifecycle();
   } catch (e) {}
   try {
-    leaveCurrentCard();
+    restoreAllModifiedCards();
   } catch (e) {}
   try {
     unmountDockApp();
