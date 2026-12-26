@@ -63,6 +63,12 @@ function dispose() {
     } catch (e) {}
     menuRetry = 0;
   }
+  if (dockState.fitTimer) {
+    try {
+      hostWin.clearInterval(dockState.fitTimer);
+    } catch (e) {}
+    dockState.fitTimer = 0;
+  }
   try {
     if (menuObserver) menuObserver.disconnect();
   } catch (e) {}

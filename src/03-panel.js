@@ -160,11 +160,18 @@ function ensurePanel() {
           '<div style="display:flex;gap:10px">' +
             '<div style="flex:1 1 50%;min-width:0"><div class="st-sd-hint" style="margin:0 0 4px">标签文字（按当前角色卡单独保存）</div><input type="text" id="st-sd-tab-label" maxlength="10" placeholder="状态栏"></div>' +
             '<div style="flex:1 1 50%;min-width:0"><div class="st-sd-hint" style="margin:0 0 4px">标签图标</div><select id="st-sd-tab-icon" class="st-sd-select">' +
-              '<option value="panel">面板 ▤</option>' +
-              '<option value="star">星芒 ✦</option>' +
-              '<option value="diamond">菱形 ◈</option>' +
-              '<option value="menu">三条 ☰</option>' +
-              '<option value="spark">火花 ❖</option>' +
+              '<option value="panel">面板</option>' +
+              '<option value="book">书页</option>' +
+              '<option value="feather">羽毛笔</option>' +
+              '<option value="star">星芒</option>' +
+              '<option value="spark">火花</option>' +
+              '<option value="moon">月牙</option>' +
+              '<option value="lotus">莲花</option>' +
+              '<option value="leaf">叶片</option>' +
+              '<option value="wave">浪花</option>' +
+              '<option value="compass">罗盘</option>' +
+              '<option value="diamond">菱形</option>' +
+              '<option value="menu">三条</option>' +
             '</select></div>' +
           '</div>' +
           '<div class="st-sd-label" style="margin-top:10px">标签主题</div>' +
@@ -173,11 +180,14 @@ function ensurePanel() {
             '<option value="starry">星月夜 · 梵高</option>' +
             '<option value="sunflowers">向日葵 · 梵高</option>' +
             '<option value="waterlilies">睡莲 · 莫奈</option>' +
+            '<option value="waterlilypond">睡莲池 · 莫奈</option>' +
             '<option value="blossom">春日杏花 · 莫奈</option>' +
+            '<option value="poppy">罂粟花田 · 莫奈</option>' +
+            '<option value="wheat">干草堆·夏末 · 莫奈</option>' +
+            '<option value="cliffwalk">普尔维尔悬崖 · 莫奈</option>' +
+            '<option value="parliament">国会大厦·雾 · 莫奈</option>' +
             '<option value="qianli">千里江山 · 青绿山水</option>' +
-            '<option value="ink">水墨 · 宣纸朱印</option>' +
             '<option value="mucha">穆夏 · 新艺术</option>' +
-            '<option value="mona">蒙娜丽莎 · 晕涂</option>' +
             '<option value="wave">神奈川冲浪 · 浮世绘</option>' +
           '</select>' +
           '<div class="st-sd-hint" style="margin-top:4px">标签文字按角色卡分别记住：给某张卡改名后，切到别的卡自动用它自己的名字，切回来再恢复。</div>' +
@@ -209,7 +219,7 @@ function ensurePanel() {
       if (opt && val && settings[opt] !== val) {
         settings[opt] = val;
         saveSettings();
-        applyAll();
+        applyDockSetting();
         syncPanel();
       }
       return;
@@ -244,18 +254,22 @@ function ensurePanel() {
     if (t.id === 'st-sd-tab-icon') {
       settings.tabIcon = t.value;
       saveSettings();
-      applyAll();
+      applyLook();
       return;
     }
     if (t.id === 'st-sd-theme') {
       settings.theme = t.value;
       saveSettings();
-      applyAll();
+      applyLook();
       return;
     }
     if (t.id === 'st-sd-tab-label') {
       setCurrentTabLabel(t.value);
-      applyAll();
+      applyLook();
+      return;
+    }
+    if (t.id === 'st-sd-panel-width') {
+      saveSettings();
       return;
     }
   });
@@ -267,8 +281,8 @@ function ensurePanel() {
       const v = el.querySelector('#st-sd-panel-width-val');
       if (v) v.textContent = t.value + 'px';
       settings.panelWidth = String(t.value);
-      saveSettings();
-      applyAll();
+      // 拖动时只改 CSS 变量，不触发正则同步/整页重排，保证跟手流畅
+      if (dockState.pane) dockState.pane.style.setProperty('--sd-width', dockWidthPx() + 'px');
     }
   });
 

@@ -42,8 +42,8 @@ function loadSettings() {
   settings.tabLabels = cleanLabels;
   if (settings.mode !== 'sidebar' && settings.mode !== 'command') settings.mode = 'sidebar';
   if (settings.size !== 'window' && settings.size !== 'fullscreen') settings.size = 'window';
-  if (['panel', 'star', 'diamond', 'menu', 'spark'].indexOf(settings.tabIcon) < 0) settings.tabIcon = 'panel';
-  if (['auto', 'starry', 'sunflowers', 'waterlilies', 'blossom', 'qianli', 'ink', 'mucha', 'mona', 'wave'].indexOf(settings.theme) < 0) settings.theme = 'auto';
+  if (['panel', 'book', 'feather', 'star', 'spark', 'moon', 'lotus', 'leaf', 'wave', 'compass', 'diamond', 'menu'].indexOf(settings.tabIcon) < 0) settings.tabIcon = 'panel';
+  if (['auto', 'starry', 'sunflowers', 'waterlilies', 'waterlilypond', 'blossom', 'poppy', 'wheat', 'cliffwalk', 'parliament', 'qianli', 'mucha', 'wave'].indexOf(settings.theme) < 0) settings.theme = 'auto';
   const w = parseInt(settings.panelWidth, 10);
   if (!isFinite(w)) settings.panelWidth = '400';
   else settings.panelWidth = String(Math.max(300, Math.min(620, w)));
