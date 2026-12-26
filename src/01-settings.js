@@ -8,8 +8,10 @@ const DEFAULT_SETTINGS = {
   tabLabel: '状态栏',
   tabLabels: {},
   tabIcon: 'panel',     // panel | star | diamond | menu | spark
-  theme: 'auto',        // auto | dark | parchment | teal
+  theme: 'auto',        // auto | starry | sunflowers | ...
   hideInChat: true,
+  panelTheme: 'dark',   // dark | light（设置面板自身的日/夜外观）
+  folds: { sources: true, display: false, look: false }, // 设置面板各分区展开状态（true = 展开）；默认只展开「状态栏来源」
 };
 const TAB_ICON_LIST = [
   { id: 'panel', name: '面板' },
@@ -41,7 +43,8 @@ const THEME_LIST = [
   { id: 'wave', name: '神奈川冲浪', sub: '浮世绘' },
 ];
 const BOOL_KEYS = ['enabled', 'hideInChat'];
-const TEXT_KEYS = ['panelWidth', 'tabLabel', 'tabIcon', 'theme'];
+const TEXT_KEYS = ['panelWidth', 'tabLabel', 'tabIcon', 'theme', 'panelTheme'];
+const FOLD_KEYS = ['sources', 'display', 'look'];
 let settings = Object.assign({}, DEFAULT_SETTINGS);
 
 let settingsFirstRun = false;
@@ -73,6 +76,15 @@ function loadSettings() {
   if (settings.size !== 'window' && settings.size !== 'fullscreen') settings.size = 'window';
   if (!TAB_ICON_LIST.some((t) => t.id === settings.tabIcon)) settings.tabIcon = 'panel';
   if (!THEME_LIST.some((t) => t.id === settings.theme)) settings.theme = 'auto';
+  if (settings.panelTheme !== 'light' && settings.panelTheme !== 'dark') settings.panelTheme = 'dark';
+  {
+    const src = obj && obj.folds && typeof obj.folds === 'object' && !Array.isArray(obj.folds) ? obj.folds : {};
+    const folds = {};
+    FOLD_KEYS.forEach((k) => {
+      folds[k] = typeof src[k] === 'boolean' ? src[k] : DEFAULT_SETTINGS.folds[k];
+    });
+    settings.folds = folds;
+  }
   const w = parseInt(settings.panelWidth, 10);
   if (!isFinite(w)) settings.panelWidth = '400';
   else settings.panelWidth = String(Math.max(300, Math.min(620, w)));
@@ -89,6 +101,7 @@ function saveSettings() {
     });
     out.sources = settings.sources.slice();
     out.tabLabels = Object.assign({}, settings.tabLabels || {});
+    out.folds = Object.assign({}, settings.folds || {});
     out.mode = settings.mode;
     out.size = settings.size;
     hostWin.localStorage.setItem(LS_KEY, JSON.stringify(out));
