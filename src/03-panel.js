@@ -170,9 +170,15 @@ function ensurePanel() {
           '<div class="st-sd-label" style="margin-top:10px">标签主题</div>' +
           '<select id="st-sd-theme" class="st-sd-select">' +
             '<option value="auto">跟随酒馆主题</option>' +
-            '<option value="dark">暗夜</option>' +
-            '<option value="parchment">羊皮纸</option>' +
-            '<option value="teal">青黛</option>' +
+            '<option value="starry">星月夜 · 梵高</option>' +
+            '<option value="sunflowers">向日葵 · 梵高</option>' +
+            '<option value="waterlilies">睡莲 · 莫奈</option>' +
+            '<option value="blossom">春日杏花 · 莫奈</option>' +
+            '<option value="qianli">千里江山 · 青绿山水</option>' +
+            '<option value="ink">水墨 · 宣纸朱印</option>' +
+            '<option value="mucha">穆夏 · 新艺术</option>' +
+            '<option value="mona">蒙娜丽莎 · 晕涂</option>' +
+            '<option value="wave">神奈川冲浪 · 浮世绘</option>' +
           '</select>' +
         '</div>' +
       '</div>' +
