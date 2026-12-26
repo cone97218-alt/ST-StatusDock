@@ -71,6 +71,16 @@ const DOCK_CSS = `
 #st-status-dock-pane .st-sd-empty-hint { padding: 16px 14px; font-size: 13px; line-height: 1.7; color: var(--sd-fg, #ddd); opacity: .9; }
 `;
 
+/* 主题变量原本只挂在侧边标签 / 面板上；这里额外挂一份到任意 [data-sd-theme] 元素，
+   让设置面板里的主题缩略图、实时预览、标题栏也能直接复用同一套画作底纹与配色。 */
+let dockCssFullCache = '';
+function dockCssFull() {
+  if (!dockCssFullCache) {
+    dockCssFullCache = DOCK_CSS.replace(/#st-status-dock-pane\[data-theme="([a-z]+)"\]/g, '#st-status-dock-pane[data-theme="$1"], [data-sd-theme="$1"]');
+  }
+  return dockCssFullCache;
+}
+
 const dockState = {
   open: false,
   tab: null,
@@ -446,7 +456,7 @@ function updateHideCss() {
   const css = buildHideCss();
   if (dockState.hideCss === css) return;
   dockState.hideCss = css;
-  el.textContent = PANEL_CSS + DOCK_CSS + css;
+  el.textContent = PANEL_CSS + dockCssFull() + css;
 }
 
 /* ---- 渲染（双缓冲 iframe，避免闪烁） ---- */

@@ -8,7 +8,7 @@ function ensureHostStyle() {
     el.id = STYLE_ID;
     (hostDoc.head || hostDoc.documentElement).appendChild(el);
   }
-  el.textContent = PANEL_CSS + DOCK_CSS;
+  el.textContent = PANEL_CSS + dockCssFull();
   dockState.hideCss = '';
   updateHideCss();
 }

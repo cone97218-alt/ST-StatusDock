@@ -11,6 +11,35 @@ const DEFAULT_SETTINGS = {
   theme: 'auto',        // auto | dark | parchment | teal
   hideInChat: true,
 };
+const TAB_ICON_LIST = [
+  { id: 'panel', name: '面板' },
+  { id: 'book', name: '书页' },
+  { id: 'feather', name: '羽毛笔' },
+  { id: 'star', name: '星芒' },
+  { id: 'spark', name: '火花' },
+  { id: 'moon', name: '月牙' },
+  { id: 'lotus', name: '莲花' },
+  { id: 'leaf', name: '叶片' },
+  { id: 'wave', name: '浪花' },
+  { id: 'compass', name: '罗盘' },
+  { id: 'diamond', name: '菱形' },
+  { id: 'menu', name: '三条' },
+];
+const THEME_LIST = [
+  { id: 'auto', name: '跟随酒馆主题', sub: '随酒馆配色自动适配' },
+  { id: 'starry', name: '星月夜', sub: '梵高' },
+  { id: 'sunflowers', name: '向日葵', sub: '梵高' },
+  { id: 'waterlilies', name: '睡莲', sub: '莫奈' },
+  { id: 'waterlilypond', name: '睡莲池', sub: '莫奈' },
+  { id: 'blossom', name: '春日杏花', sub: '莫奈' },
+  { id: 'poppy', name: '罂粟花田', sub: '莫奈' },
+  { id: 'wheat', name: '干草堆·夏末', sub: '莫奈' },
+  { id: 'cliffwalk', name: '普尔维尔悬崖', sub: '莫奈' },
+  { id: 'parliament', name: '国会大厦·雾', sub: '莫奈' },
+  { id: 'qianli', name: '千里江山', sub: '青绿山水' },
+  { id: 'mucha', name: '穆夏', sub: '新艺术' },
+  { id: 'wave', name: '神奈川冲浪', sub: '浮世绘' },
+];
 const BOOL_KEYS = ['enabled', 'hideInChat'];
 const TEXT_KEYS = ['panelWidth', 'tabLabel', 'tabIcon', 'theme'];
 let settings = Object.assign({}, DEFAULT_SETTINGS);
@@ -42,8 +71,8 @@ function loadSettings() {
   settings.tabLabels = cleanLabels;
   if (settings.mode !== 'sidebar' && settings.mode !== 'command') settings.mode = 'sidebar';
   if (settings.size !== 'window' && settings.size !== 'fullscreen') settings.size = 'window';
-  if (['panel', 'book', 'feather', 'star', 'spark', 'moon', 'lotus', 'leaf', 'wave', 'compass', 'diamond', 'menu'].indexOf(settings.tabIcon) < 0) settings.tabIcon = 'panel';
-  if (['auto', 'starry', 'sunflowers', 'waterlilies', 'waterlilypond', 'blossom', 'poppy', 'wheat', 'cliffwalk', 'parliament', 'qianli', 'mucha', 'wave'].indexOf(settings.theme) < 0) settings.theme = 'auto';
+  if (!TAB_ICON_LIST.some((t) => t.id === settings.tabIcon)) settings.tabIcon = 'panel';
+  if (!THEME_LIST.some((t) => t.id === settings.theme)) settings.theme = 'auto';
   const w = parseInt(settings.panelWidth, 10);
   if (!isFinite(w)) settings.panelWidth = '400';
   else settings.panelWidth = String(Math.max(300, Math.min(620, w)));
