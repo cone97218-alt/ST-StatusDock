@@ -14,12 +14,15 @@ const PANEL_ICON = {
 const PANEL_CHECK_URI = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23241a0a' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.4 6.4l2.4 2.4 4.8-5.4'/%3E%3C/svg%3E\")";
 
 const PANEL_CSS = `
-#st-status-dock-panel { position: fixed; inset: 0; z-index: 2147483600; display: flex; align-items: center; justify-content: center; padding: 12px; box-sizing: border-box; background: transparent; font-family: "Noto Serif SC","Songti SC","PingFang SC","Microsoft YaHei",serif; visibility: hidden; pointer-events: none; transition: visibility 0s linear .2s; }
+#st-status-dock-panel { position: fixed; inset: 0; z-index: 2147483600; display: flex; align-items: center; justify-content: center; padding: 12px; box-sizing: border-box; background: transparent; font-family: "Noto Serif SC","Songti SC","PingFang SC","Microsoft YaHei",serif; visibility: hidden; pointer-events: none; }
 /* 遮罩单独一层做淡入淡出：卡片本身始终 100% 不透明，不会出现半透明/透明字体的过渡帧 */
 #st-status-dock-panel::before { content: ""; position: absolute; inset: 0; background: rgba(6,7,10,.62); opacity: 0; pointer-events: none; transition: opacity .18s ease, background-color .28s ease; }
 #st-status-dock-panel[data-panel-theme="light"]::before { background: rgba(46,36,20,.42); }
-#st-status-dock-panel.show { visibility: visible; pointer-events: auto; transition: visibility 0s linear 0s; }
+#st-status-dock-panel.show { visibility: visible; pointer-events: auto; }
 #st-status-dock-panel.show::before { opacity: 1; }
+/* 关闭状态下把卡片内所有后代强制隐藏：折叠动画给 .st-sd-sec-inner 写了 visibility: visible，
+   会覆盖从面板继承下来的 hidden，必须在未显示时显式压掉，否则关闭面板后来源列表/说明文字会残留在页面上 */
+#st-status-dock-panel:not(.show) .st-sd-card, #st-status-dock-panel:not(.show) .st-sd-card * { visibility: hidden !important; pointer-events: none !important; }
 #st-status-dock-panel *, #st-status-dock-panel *::before, #st-status-dock-panel *::after { box-sizing: border-box; }
 
 /* ---- 日 / 夜配色变量（默认夜间） ---- */

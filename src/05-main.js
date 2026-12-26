@@ -126,13 +126,6 @@ function dispose() {
     }
   } catch (e) {}
   loadSettings();
-  if (settingsFirstRun || sourcesAutoV !== 2) {
-    try {
-      const sug = getCandidates().filter((c) => c.suggested).map((c) => c.name);
-      settings.sources = sug;
-      saveSettings();
-    } catch (e) {}
-  }
   // 不在角色卡内（主界面）时不挂载任何界面；进入角色卡后再按需挂载
   startLifecycle();
   apiRef = exposeApi();

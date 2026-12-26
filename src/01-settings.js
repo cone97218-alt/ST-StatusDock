@@ -48,7 +48,8 @@ const FOLD_KEYS = ['sources', 'display', 'look'];
 let settings = Object.assign({}, DEFAULT_SETTINGS);
 
 let settingsFirstRun = false;
-let sourcesAutoV = 0; // 本地记录里「自动推荐」规则版本；旧版本（<2）曾把大段 HTML 正则全当状态栏，升级时重选一次
+let sourcesAutoV = 0; // 本地记录里「自动推荐」规则版本；<3 表示旧版自动推荐（曾把大段 HTML 正则全当状态栏，或曾被误清空），进入角色卡拿到正则后重选一次
+const SOURCES_AUTO_V = 3;
 function loadSettings() {
   let obj = null;
   try {
@@ -104,7 +105,7 @@ function saveSettings() {
     out.sources = settings.sources.slice();
     out.tabLabels = Object.assign({}, settings.tabLabels || {});
     out.folds = Object.assign({}, settings.folds || {});
-    out.sourcesAutoV = 2;
+    out.sourcesAutoV = sourcesAutoV;
     out.mode = settings.mode;
     out.size = settings.size;
     hostWin.localStorage.setItem(LS_KEY, JSON.stringify(out));

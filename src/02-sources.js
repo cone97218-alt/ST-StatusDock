@@ -118,6 +118,30 @@ function getCandidates() {
   return out;
 }
 
+/* 进入角色卡后确保「状态栏来源」可用（只在本卡正则确实读得到时才写入，绝不凭空清空已选来源）：
+   - 本卡一个已选来源都没有（首次运行 / 旧版误清空 / 切到另一张卡）→ 自动勾选本卡推荐的状态栏正则
+   - 本地记录还是旧版自动推荐（<3，曾把商店 / 地图 / 对话框等大模板一起勾上）→ 按新规则重选一次 */
+function ensureSourcesForCard() {
+  try {
+    const cands = getCandidates();
+    if (!cands.length) return false;
+    const names = cands.map((c) => c.name);
+    const sug = cands.filter((c) => c.suggested).map((c) => c.name);
+    if (!sug.length) return false;
+    const cur = (settings.sources || []).filter((n) => names.indexOf(n) >= 0);
+    let next = null;
+    if (!cur.length) next = sug.slice();
+    else if (sourcesAutoV < SOURCES_AUTO_V) next = sug.slice();
+    if (!next) return false;
+    settings.sources = next;
+    sourcesAutoV = SOURCES_AUTO_V;
+    saveSettings();
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+
 function selectedCandidates() {
   const names = settings.sources || [];
   return getCandidates().filter((c) => names.indexOf(c.name) >= 0);

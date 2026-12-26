@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.8.2 | 通用状态栏侧边栏 | built 2026-12-26T20:06:34.425Z */
+/*! ST-StatusDock v0.8.3 | 通用状态栏侧边栏 | built 2026-12-26T20:27:49.996Z */
 (function () {
 'use strict';
-const VERSION = "0.8.2";
+const VERSION = "0.8.3";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -367,7 +367,8 @@ const FOLD_KEYS = ['sources', 'display', 'look'];
 let settings = Object.assign({}, DEFAULT_SETTINGS);
 
 let settingsFirstRun = false;
-let sourcesAutoV = 0; // 本地记录里「自动推荐」规则版本；旧版本（<2）曾把大段 HTML 正则全当状态栏，升级时重选一次
+let sourcesAutoV = 0; // 本地记录里「自动推荐」规则版本；<3 表示旧版自动推荐（曾把大段 HTML 正则全当状态栏，或曾被误清空），进入角色卡拿到正则后重选一次
+const SOURCES_AUTO_V = 3;
 function loadSettings() {
   let obj = null;
   try {
@@ -423,7 +424,7 @@ function saveSettings() {
     out.sources = settings.sources.slice();
     out.tabLabels = Object.assign({}, settings.tabLabels || {});
     out.folds = Object.assign({}, settings.folds || {});
-    out.sourcesAutoV = 2;
+    out.sourcesAutoV = sourcesAutoV;
     out.mode = settings.mode;
     out.size = settings.size;
     hostWin.localStorage.setItem(LS_KEY, JSON.stringify(out));
@@ -563,6 +564,30 @@ function getCandidates() {
     return a.name.localeCompare(b.name, 'zh-Hans-CN');
   });
   return out;
+}
+
+/* 进入角色卡后确保「状态栏来源」可用（只在本卡正则确实读得到时才写入，绝不凭空清空已选来源）：
+   - 本卡一个已选来源都没有（首次运行 / 旧版误清空 / 切到另一张卡）→ 自动勾选本卡推荐的状态栏正则
+   - 本地记录还是旧版自动推荐（<3，曾把商店 / 地图 / 对话框等大模板一起勾上）→ 按新规则重选一次 */
+function ensureSourcesForCard() {
+  try {
+    const cands = getCandidates();
+    if (!cands.length) return false;
+    const names = cands.map((c) => c.name);
+    const sug = cands.filter((c) => c.suggested).map((c) => c.name);
+    if (!sug.length) return false;
+    const cur = (settings.sources || []).filter((n) => names.indexOf(n) >= 0);
+    let next = null;
+    if (!cur.length) next = sug.slice();
+    else if (sourcesAutoV < SOURCES_AUTO_V) next = sug.slice();
+    if (!next) return false;
+    settings.sources = next;
+    sourcesAutoV = SOURCES_AUTO_V;
+    saveSettings();
+    return true;
+  } catch (e) {
+    return false;
+  }
 }
 
 function selectedCandidates() {
@@ -809,12 +834,15 @@ const PANEL_ICON = {
 const PANEL_CHECK_URI = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23241a0a' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.4 6.4l2.4 2.4 4.8-5.4'/%3E%3C/svg%3E\")";
 
 const PANEL_CSS = `
-#st-status-dock-panel { position: fixed; inset: 0; z-index: 2147483600; display: flex; align-items: center; justify-content: center; padding: 12px; box-sizing: border-box; background: transparent; font-family: "Noto Serif SC","Songti SC","PingFang SC","Microsoft YaHei",serif; visibility: hidden; pointer-events: none; transition: visibility 0s linear .2s; }
+#st-status-dock-panel { position: fixed; inset: 0; z-index: 2147483600; display: flex; align-items: center; justify-content: center; padding: 12px; box-sizing: border-box; background: transparent; font-family: "Noto Serif SC","Songti SC","PingFang SC","Microsoft YaHei",serif; visibility: hidden; pointer-events: none; }
 /* 遮罩单独一层做淡入淡出：卡片本身始终 100% 不透明，不会出现半透明/透明字体的过渡帧 */
 #st-status-dock-panel::before { content: ""; position: absolute; inset: 0; background: rgba(6,7,10,.62); opacity: 0; pointer-events: none; transition: opacity .18s ease, background-color .28s ease; }
 #st-status-dock-panel[data-panel-theme="light"]::before { background: rgba(46,36,20,.42); }
-#st-status-dock-panel.show { visibility: visible; pointer-events: auto; transition: visibility 0s linear 0s; }
+#st-status-dock-panel.show { visibility: visible; pointer-events: auto; }
 #st-status-dock-panel.show::before { opacity: 1; }
+/* 关闭状态下把卡片内所有后代强制隐藏：折叠动画给 .st-sd-sec-inner 写了 visibility: visible，
+   会覆盖从面板继承下来的 hidden，必须在未显示时显式压掉，否则关闭面板后来源列表/说明文字会残留在页面上 */
+#st-status-dock-panel:not(.show) .st-sd-card, #st-status-dock-panel:not(.show) .st-sd-card * { visibility: hidden !important; pointer-events: none !important; }
 #st-status-dock-panel *, #st-status-dock-panel *::before, #st-status-dock-panel *::after { box-sizing: border-box; }
 
 /* ---- 日 / 夜配色变量（默认夜间） ---- */
@@ -2525,6 +2553,7 @@ function mountDockApp() {
   mountMenuEntry();
   ensurePanel();
   lifecycle.mounted = true;
+  try { ensureSourcesForCard(); } catch (e) {}
   applyAll();
 }
 
@@ -2595,6 +2624,7 @@ function handleChatChanged() {
     lifecycle.lastCharName = now;
     return;
   }
+  try { ensureSourcesForCard(); } catch (e) {}
   scheduleDockRefresh(450);
   syncSourceRegexes();
   try {
@@ -2799,13 +2829,6 @@ function dispose() {
     }
   } catch (e) {}
   loadSettings();
-  if (settingsFirstRun || sourcesAutoV !== 2) {
-    try {
-      const sug = getCandidates().filter((c) => c.suggested).map((c) => c.name);
-      settings.sources = sug;
-      saveSettings();
-    } catch (e) {}
-  }
   // 不在角色卡内（主界面）时不挂载任何界面；进入角色卡后再按需挂载
   startLifecycle();
   apiRef = exposeApi();

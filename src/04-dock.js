@@ -852,6 +852,7 @@ function mountDockApp() {
   mountMenuEntry();
   ensurePanel();
   lifecycle.mounted = true;
+  try { ensureSourcesForCard(); } catch (e) {}
   applyAll();
 }
 
@@ -922,6 +923,7 @@ function handleChatChanged() {
     lifecycle.lastCharName = now;
     return;
   }
+  try { ensureSourcesForCard(); } catch (e) {}
   scheduleDockRefresh(450);
   syncSourceRegexes();
   try {
