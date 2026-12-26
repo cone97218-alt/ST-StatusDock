@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.8.3 | 通用状态栏侧边栏 | built 2026-12-26T20:27:49.996Z */
+/*! ST-StatusDock v0.9.0 | 通用状态栏侧边栏 | built 2026-12-26T20:46:59.145Z */
 (function () {
 'use strict';
-const VERSION = "0.8.3";
+const VERSION = "0.9.0";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -1139,6 +1139,20 @@ let menuObserver = null;
 let menuRetry = 0;
 let srcListSig = '';
 let scrollHintRaf = 0;
+let sourceSyncTimer = 0;
+
+/* 勾选 / 取消来源后的轻量应用：立即更新正文隐藏 CSS 与标签显隐；正则同步防抖合并，
+   连续勾选多个来源只触发一次正则更新（酒馆每次更新正则都会重排聊天，这是勾选时卡顿的主因） */
+function applySourcesChanged() {
+  try { updateHideCss(); } catch (e) {}
+  try { syncDockUi(); } catch (e) {}
+  if (sourceSyncTimer) clearLater(sourceSyncTimer);
+  sourceSyncTimer = later(() => {
+    sourceSyncTimer = 0;
+    try { syncSourceRegexes(); } catch (e) {}
+  }, 320);
+  scheduleDockRefresh(420);
+}
 
 function onPanelKey(e) {
   if (e && e.key === 'Escape' && panelEl && panelEl.classList.contains('show')) closePanel();
@@ -1154,7 +1168,8 @@ function sourceMetaText(c) {
 }
 
 function sourceListSignature(cands) {
-  return cands.map((c) => [c.name, c.suggested ? 1 : 0, c.enabled ? 1 : 0, c.len, c.selector || '', c.strategy || '', c.fullDoc ? 1 : 0, c.findHasGroups ? 1 : 0].join('~')).join('|');
+  // 不把 enabled 放进签名：勾选来源后我们自己的正则同步会改 enabled，若因此重建列表，会让刚点过的复选框被替换、闪烁
+  return cands.map((c) => [c.name, c.suggested ? 1 : 0, c.len, c.selector || '', c.strategy || '', c.fullDoc ? 1 : 0, c.findHasGroups ? 1 : 0].join('~')).join('|');
 }
 
 /* 只同步勾选态与计数，不重建 DOM —— 点选来源时零闪烁 */
@@ -1162,6 +1177,11 @@ function updateSourceSelectionUi() {
   if (!panelEl) return;
   const sel = settings.sources || [];
   let picked = 0;
+  let enabledMap = null;
+  try {
+    enabledMap = {};
+    getCandidates().forEach((c) => { enabledMap[c.name] = !!c.enabled; });
+  } catch (e) { enabledMap = null; }
   panelEl.querySelectorAll('#st-sd-src-list .st-sd-src').forEach((row) => {
     const cb = row.querySelector('input[data-src]');
     const name = cb ? cb.getAttribute('data-src') : '';
@@ -1169,6 +1189,18 @@ function updateSourceSelectionUi() {
     if (on) picked++;
     row.classList.toggle('on', on);
     if (cb && cb.checked !== on) cb.checked = on;
+    if (enabledMap && Object.prototype.hasOwnProperty.call(enabledMap, name)) {
+      const nameEl = row.querySelector('.st-sd-src-name');
+      let offTag = nameEl ? nameEl.querySelector('.st-sd-tag.off') : null;
+      if (enabledMap[name]) {
+        if (offTag) offTag.remove();
+      } else if (nameEl && !offTag) {
+        offTag = hostDoc.createElement('span');
+        offTag.className = 'st-sd-tag off';
+        offTag.textContent = '当前停用';
+        nameEl.appendChild(offTag);
+      }
+    }
   });
   const cnt = panelEl.querySelector('#st-sd-src-count');
   if (cnt) {
@@ -1555,9 +1587,9 @@ function ensurePanel() {
       if (!t.checked && i >= 0) set.splice(i, 1);
       settings.sources = set;
       saveSettings();
-      applyAll();
       updateSourceSelectionUi();
       scheduleScrollHint();
+      applySourcesChanged();
       return;
     }
     if (t.id === 'st-sd-tab-label') {
@@ -1752,6 +1784,7 @@ const DOCK_CSS = `
 #st-status-dock-tab[data-theme="wave"], #st-status-dock-pane[data-theme="wave"] { --sd-bg: linear-gradient(165deg,rgba(8,20,36,.18),rgba(10,26,44,.40)), url("data:image/jpeg;base64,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") center/cover no-repeat; --sd-fg: #f3f6f2; --sd-border: rgba(254,245,220,.55); --sd-accent: #fef5dc; --sd-inner: rgba(206,230,244,.25); --sd-shadow: 2px 4px 16px rgba(6,16,30,.5); --sd-shadow-right: -2px 4px 16px rgba(6,16,30,.5); --sd-close-bg: rgba(14,32,50,.92); }
 #st-status-dock-scrim { position: fixed; inset: 0; z-index: 2147483250; background: rgba(8,6,4,.5); display: block; opacity: 0; pointer-events: none; transition: opacity .22s ease; }
 #st-status-dock-scrim.show { opacity: 1; pointer-events: auto; }
+#st-status-dock-scrim.st-sd-plain { background: transparent; }
 #st-status-dock-pane { position: fixed; z-index: 2147483260; display: none; flex-direction: column; background: transparent; overflow: hidden; font-family: "Noto Serif SC","Songti SC",serif; }
 #st-status-dock-pane.st-sd-off { display: none !important; }
 #st-status-dock-pane.st-sd-dock { display: flex; left: 0; top: 0; bottom: 0; width: min(var(--sd-width, 400px), 92vw); transform: translate3d(-104%, 0, 0); transition: transform .26s cubic-bezier(.22,.61,.36,1); will-change: transform; backface-visibility: hidden; }
@@ -1762,9 +1795,11 @@ const DOCK_CSS = `
 #st-status-dock-pane.st-sd-float.show { opacity: 1; visibility: visible; pointer-events: auto; transform: translate(-50%, -50%) scale(1); }
 #st-status-dock-pane.st-sd-float.st-sd-full { left: 0; top: 0; transform: none; width: 100vw; height: 100vh; height: 100dvh; max-width: none; }
 #st-status-dock-pane.st-sd-dock.st-sd-full { width: 100vw; max-width: none; }
-#st-status-dock-pane .st-sd-close { position: absolute; top: 8px; right: 8px; z-index: 8; width: 30px; height: 30px; padding: 0; border-radius: 50%; border: 1px solid var(--sd-border, rgba(214,190,140,.55)); background: var(--sd-close-bg, rgba(20,16,11,.72)); color: var(--sd-close-fg, var(--sd-fg, #f4ebd6)); font: 14px/1 system-ui,sans-serif; cursor: pointer; display: inline-flex; align-items: center; justify-content: center; box-shadow: 0 2px 8px rgba(0,0,0,.35); }
-#st-status-dock-pane .st-sd-close { transition: filter .15s ease, transform .12s ease; }
-#st-status-dock-pane .st-sd-close:hover { filter: brightness(1.12); }
+#st-status-dock-pane .st-sd-close { position: absolute; top: 10px; right: 10px; z-index: 8; width: 34px; height: 34px; padding: 0; border-radius: 50%; border: 1px solid var(--sd-border, rgba(214,190,140,.55)); background: var(--sd-close-bg, rgba(20,16,11,.72)); color: var(--sd-close-fg, var(--sd-fg, #f4ebd6)); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; box-shadow: 0 2px 10px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.14); transition: transform .16s ease, filter .16s ease, background-color .16s ease; -webkit-tap-highlight-color: transparent; }
+#st-status-dock-pane .st-sd-close svg { width: 18px; height: 18px; display: block; transition: transform .18s ease; }
+#st-status-dock-pane.st-sd-right .st-sd-close { right: auto; left: 10px; }
+#st-status-dock-pane.st-sd-right .st-sd-close svg { transform: scaleX(-1); }
+#st-status-dock-pane .st-sd-close:hover { filter: brightness(1.12); transform: scale(1.06); }
 #st-status-dock-pane .st-sd-close:active { transform: scale(.92); }
 #st-status-dock-pane .st-sd-stack { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 8px 4px 14px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 #st-status-dock-pane .st-sd-item { position: relative; width: 100%; min-width: 0; flex: 0 0 auto; contain: layout paint; }
@@ -1927,6 +1962,7 @@ function installTabDrag(tab) {
     } catch (err) {}
     try {
       e.preventDefault();
+      e.stopPropagation();
     } catch (err) {}
   };
   const flushMove = () => {
@@ -1957,9 +1993,10 @@ function installTabDrag(tab) {
         rafId = hostWin.setTimeout(flushMove, 16);
       }
     }
-    if (moved) {
-      try { e.preventDefault(); } catch (err) {}
-    }
+    try {
+      e.stopPropagation();
+      if (moved) e.preventDefault();
+    } catch (err) {}
   };
   const finish = (allowOpen) => {
     if (!dragging) return;
@@ -1999,8 +2036,14 @@ function installTabDrag(tab) {
   };
   tab.addEventListener('pointerdown', down);
   tab.addEventListener('pointermove', move);
-  tab.addEventListener('pointerup', () => finish(true));
-  tab.addEventListener('pointercancel', () => finish(false));
+  tab.addEventListener('pointerup', (e) => {
+    try { e.stopPropagation(); } catch (err) {}
+    finish(true);
+  });
+  tab.addEventListener('pointercancel', (e) => {
+    try { e.stopPropagation(); } catch (err) {}
+    finish(false);
+  });
   tab.addEventListener('pointerleave', (e) => {
     if (dragging && e.buttons === 0) finish(true);
   });
@@ -2038,7 +2081,7 @@ function ensureDockDom() {
   if (!dockState.pane) {
     const pane = hostDoc.createElement('div');
     pane.id = 'st-status-dock-pane';
-    pane.innerHTML = '<div class="st-sd-stack"></div><button type="button" class="st-sd-close" title="关闭" aria-label="关闭">✕</button>';
+    pane.innerHTML = '<div class="st-sd-stack"></div><button type="button" class="st-sd-close" title="收起状态栏（Esc）" aria-label="收起状态栏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></button>';
     pane.querySelector('.st-sd-close').addEventListener('click', () => closeDock());
     (hostDoc.body || hostDoc.documentElement).appendChild(pane);
     dockState.pane = pane;
@@ -2140,7 +2183,8 @@ function syncDockUi() {
     pane.classList.toggle('show', open);
   }
   if (dockState.scrim) {
-    dockState.scrim.classList.toggle('show', open && !dock && !full);
+    dockState.scrim.classList.toggle('show', open && !full);
+    dockState.scrim.classList.toggle('st-sd-plain', dock);
   }
   if (dockState.tab) {
     const hasSources = enabled ? selectedCandidates().length > 0 : false;
@@ -2249,6 +2293,12 @@ function renderDock() {
   if (oldHint) oldHint.remove();
   let snapshot = {};
   try { snapshot = buildSnapshot(); } catch (e) { snapshot = {}; }
+  // 状态栏模板通常是静态 HTML + 脚本运行时读变量：切 swipe / 变量更新时 HTML 不变但快照变了，
+  // 必须按快照签名判断是否重建 iframe，否则会一直显示上一次（甚至其他 swipe）的状态
+  let snapSig = '';
+  try {
+    snapSig = hashKey(JSON.stringify([snapshot.currentId, snapshot.latest, snapshot.all, snapshot.chat, snapshot.raw, snapshot.messages, snapshot.charName, snapshot.userName]));
+  } catch (e) { snapSig = ''; }
   selected.forEach((cand) => {
     let html = '';
     try { html = renderSourceHtml(cand, snapshot); } catch (e) { html = ''; }
@@ -2258,12 +2308,13 @@ function renderDock() {
       wrap.className = 'st-sd-item';
       wrap.setAttribute('data-src', cand.name);
       stack.appendChild(wrap);
-      item = { name: cand.name, wrap: wrap, frame: null, html: '', ro: null };
+      item = { name: cand.name, wrap: wrap, frame: null, html: '', sig: '', ro: null };
       dockState.items[cand.name] = item;
     }
     if (!html) {
       if (item.html === '__empty__') return;
       item.html = '__empty__';
+      item.sig = '';
       if (item.frame) {
         try { item.frame.remove(); } catch (e) {}
         item.frame = null;
@@ -2277,13 +2328,14 @@ function renderDock() {
       hint.textContent = '「' + cand.name + '」在本楼没有匹配到占位符（且模板依赖捕获组），暂时无法显示。';
       return;
     }
-    if (item.html === html && item.frame) return;
+    if (item.html === html && item.frame && item.sig === snapSig) return;
     const prevHint = item.wrap.querySelector('.st-sd-empty-hint');
     if (prevHint) prevHint.remove();
     let doc = '';
     try { doc = buildSourceDoc(html, snapshot); } catch (e) { doc = ''; }
     if (!doc) return;
     item.html = html;
+    item.sig = snapSig;
     if (!item.frame) createFrame(item, doc, false);
     else createFrame(item, doc, true);
   });

@@ -319,6 +319,20 @@ let menuObserver = null;
 let menuRetry = 0;
 let srcListSig = '';
 let scrollHintRaf = 0;
+let sourceSyncTimer = 0;
+
+/* 勾选 / 取消来源后的轻量应用：立即更新正文隐藏 CSS 与标签显隐；正则同步防抖合并，
+   连续勾选多个来源只触发一次正则更新（酒馆每次更新正则都会重排聊天，这是勾选时卡顿的主因） */
+function applySourcesChanged() {
+  try { updateHideCss(); } catch (e) {}
+  try { syncDockUi(); } catch (e) {}
+  if (sourceSyncTimer) clearLater(sourceSyncTimer);
+  sourceSyncTimer = later(() => {
+    sourceSyncTimer = 0;
+    try { syncSourceRegexes(); } catch (e) {}
+  }, 320);
+  scheduleDockRefresh(420);
+}
 
 function onPanelKey(e) {
   if (e && e.key === 'Escape' && panelEl && panelEl.classList.contains('show')) closePanel();
@@ -334,7 +348,8 @@ function sourceMetaText(c) {
 }
 
 function sourceListSignature(cands) {
-  return cands.map((c) => [c.name, c.suggested ? 1 : 0, c.enabled ? 1 : 0, c.len, c.selector || '', c.strategy || '', c.fullDoc ? 1 : 0, c.findHasGroups ? 1 : 0].join('~')).join('|');
+  // 不把 enabled 放进签名：勾选来源后我们自己的正则同步会改 enabled，若因此重建列表，会让刚点过的复选框被替换、闪烁
+  return cands.map((c) => [c.name, c.suggested ? 1 : 0, c.len, c.selector || '', c.strategy || '', c.fullDoc ? 1 : 0, c.findHasGroups ? 1 : 0].join('~')).join('|');
 }
 
 /* 只同步勾选态与计数，不重建 DOM —— 点选来源时零闪烁 */
@@ -342,6 +357,11 @@ function updateSourceSelectionUi() {
   if (!panelEl) return;
   const sel = settings.sources || [];
   let picked = 0;
+  let enabledMap = null;
+  try {
+    enabledMap = {};
+    getCandidates().forEach((c) => { enabledMap[c.name] = !!c.enabled; });
+  } catch (e) { enabledMap = null; }
   panelEl.querySelectorAll('#st-sd-src-list .st-sd-src').forEach((row) => {
     const cb = row.querySelector('input[data-src]');
     const name = cb ? cb.getAttribute('data-src') : '';
@@ -349,6 +369,18 @@ function updateSourceSelectionUi() {
     if (on) picked++;
     row.classList.toggle('on', on);
     if (cb && cb.checked !== on) cb.checked = on;
+    if (enabledMap && Object.prototype.hasOwnProperty.call(enabledMap, name)) {
+      const nameEl = row.querySelector('.st-sd-src-name');
+      let offTag = nameEl ? nameEl.querySelector('.st-sd-tag.off') : null;
+      if (enabledMap[name]) {
+        if (offTag) offTag.remove();
+      } else if (nameEl && !offTag) {
+        offTag = hostDoc.createElement('span');
+        offTag.className = 'st-sd-tag off';
+        offTag.textContent = '当前停用';
+        nameEl.appendChild(offTag);
+      }
+    }
   });
   const cnt = panelEl.querySelector('#st-sd-src-count');
   if (cnt) {
@@ -735,9 +767,9 @@ function ensurePanel() {
       if (!t.checked && i >= 0) set.splice(i, 1);
       settings.sources = set;
       saveSettings();
-      applyAll();
       updateSourceSelectionUi();
       scheduleScrollHint();
+      applySourcesChanged();
       return;
     }
     if (t.id === 'st-sd-tab-label') {
