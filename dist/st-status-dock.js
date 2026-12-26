@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.5.0 | 通用状态栏侧边栏 | built 2026-12-26T19:05:56.429Z */
+/*! ST-StatusDock v0.5.1 | 通用状态栏侧边栏 | built 2026-12-26T19:11:20.828Z */
 (function () {
 'use strict';
-const VERSION = "0.5.0";
+const VERSION = "0.5.1";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -1395,16 +1395,26 @@ function ensureDockDom() {
       hostWin.addEventListener('resize', dockState.resizeHandler);
     } catch (e) {}
   }
-  if (!dockState.fitTimer) {
-    dockState.fitTimer = hostWin.setInterval(() => {
-      if (disposed) return;
-      const names = Object.keys(dockState.items);
-      for (let i = 0; i < names.length; i++) {
-        const it = dockState.items[names[i]];
-        if (it && it.frame && it.frame.isConnected) fitFrame(it.frame, it);
-      }
-    }, 700);
-  }
+}
+
+function startFitTimer() {
+  if (dockState.fitTimer) return;
+  dockState.fitTimer = hostWin.setInterval(() => {
+    if (disposed || !dockState.open) return;
+    const names = Object.keys(dockState.items);
+    for (let i = 0; i < names.length; i++) {
+      const it = dockState.items[names[i]];
+      if (it && it.frame && it.frame.isConnected) fitFrame(it.frame, it);
+    }
+  }, 800);
+}
+
+function stopFitTimer() {
+  if (!dockState.fitTimer) return;
+  try {
+    hostWin.clearInterval(dockState.fitTimer);
+  } catch (e) {}
+  dockState.fitTimer = 0;
 }
 
 function syncTabAppearance() {
@@ -1624,6 +1634,7 @@ function openDock() {
   ensureDockDom();
   dockState.open = true;
   syncDockUi();
+  startFitTimer();
   // 先让面板开始滑入：有缓存内容就直接滑出（不阻塞动画），动画结束后再静默刷新；
   // 首次打开没有缓存时，等下一帧再构建 iframe，避免和首帧动画抢主线程。
   const hasItems = Object.keys(dockState.items).length > 0;
@@ -1641,6 +1652,7 @@ function openDock() {
 function closeDock() {
   if (!dockState.open) return;
   dockState.open = false;
+  stopFitTimer();
   syncDockUi();
 }
 
@@ -1844,10 +1856,7 @@ function unmountDockApp() {
     closeDock();
   } catch (e) {}
   Object.keys(dockState.items).forEach((n) => removeItem(n));
-  if (dockState.fitTimer) {
-    try { hostWin.clearInterval(dockState.fitTimer); } catch (e) {}
-    dockState.fitTimer = 0;
-  }
+  stopFitTimer();
   try { unregisterDockCommand(); } catch (e) {}
   try {
     if (callBridgeHandler) hostWin.removeEventListener('message', callBridgeHandler);
@@ -1929,9 +1938,15 @@ function syncLifecycle() {
     if (lifecycle.mounted || lifecycle.lastCharName) leaveCurrentCard();
     return;
   }
+  const now = currentCharName();
+  if (lifecycle.mounted && now && lifecycle.lastCharName && now !== lifecycle.lastCharName) {
+    // 事件漏发时的兜底：检测到角色卡已变，按切卡流程清理旧卡并挂载新卡
+    handleChatChanged();
+    return;
+  }
   if (!lifecycle.mounted) {
     mountDockApp();
-    lifecycle.lastCharName = currentCharName();
+    lifecycle.lastCharName = now;
     later(() => {
       if (!disposed && lifecycle.mounted) syncSourceRegexes();
     }, 60);
@@ -1943,8 +1958,11 @@ function startLifecycle() {
   if (!lifecycle.timer) {
     lifecycle.timer = hostWin.setInterval(() => {
       if (disposed) return;
+      try {
+        if (hostDoc.hidden) return;
+      } catch (e) {}
       syncLifecycle();
-    }, 900);
+    }, 1200);
   }
   try {
     hostWin.addEventListener('pagehide', onHostPageHide);
