@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.4.0 | 通用状态栏侧边栏 | built 2026-12-26T18:58:33.576Z */
+/*! ST-StatusDock v0.5.0 | 通用状态栏侧边栏 | built 2026-12-26T19:05:56.429Z */
 (function () {
 'use strict';
-const VERSION = "0.4.0";
+const VERSION = "0.5.0";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -1120,6 +1120,7 @@ const dockState = {
   items: {},
   hideCss: '',
   fitTimer: 0,
+  inited: false,
 };
 
 function dockTheme() {
@@ -1454,7 +1455,8 @@ function syncDockUi() {
     dockState.scrim.classList.toggle('show', open && !dock && !full);
   }
   if (dockState.tab) {
-    dockState.tab.classList.toggle('show', enabled && dock && !open);
+    const hasSources = enabled ? selectedCandidates().length > 0 : false;
+    dockState.tab.classList.toggle('show', enabled && dock && !open && hasSources);
   }
   updateTabSide();
 }
@@ -1721,6 +1723,8 @@ function unhookTavernEvents() {
 }
 
 function initDock() {
+  if (dockState.inited) return;
+  dockState.inited = true;
   const refresh = () => scheduleDockRefresh(450);
   hookTavernEvent('MESSAGE_RECEIVED', refresh);
   hookTavernEvent('MESSAGE_EDITED', refresh);
@@ -1728,14 +1732,7 @@ function initDock() {
   hookTavernEvent('MESSAGE_DELETED', refresh);
   hookTavernEvent('mag_variable_update_ended', refresh);
   hookTavernEvent('CHAT_CHANGED', () => {
-    closeDock();
-    scheduleDockRefresh(600);
-    syncSourceRegexes();
-    try {
-      syncTabAppearance();
-      syncDockUi();
-      if (panelEl && panelEl.classList.contains('show')) syncPanel();
-    } catch (e) {}
+    handleChatChanged();
   });
 }
 
@@ -1750,6 +1747,230 @@ function applyDockSetting() {
   }
   syncDockUi();
   if (settings.enabled && dockState.open) renderDock();
+}
+
+/* ================= 生命周期与清理 ================= */
+const lifecycle = { mounted: false, lastCharName: '', timer: 0 };
+
+function currentCharName() {
+  try {
+    const ctx = getCtx();
+    return String((ctx && ctx.name1) || '');
+  } catch (e) {
+    return '';
+  }
+}
+
+function isOnMainScreen() {
+  try {
+    const ctx = getCtx();
+    if (!ctx) return true;
+    const cid = ctx.characterId;
+    if (cid === undefined || cid === null || cid === '') return true;
+    if (!ctx.name1 && !(ctx.characters && ctx.characters[cid])) return true;
+    if (!ctx.chatId && (!Array.isArray(ctx.chat) || !ctx.chat.length)) return true;
+    try {
+      if (hostDoc.querySelector('#chat .welcomePanel') && !hostDoc.querySelector('#chat .mes')) return true;
+    } catch (e) {}
+    return false;
+  } catch (e) {
+    return true;
+  }
+}
+
+/* 还原某张角色卡上被本脚本改过的正则：重新启用我们停用的原正则，删除我们加的隐藏占位符正则 */
+async function restoreCardRegexesFor(name) {
+  if (!name) return;
+  if (typeof updateTavernRegexesWith !== 'function' || typeof getTavernRegexes !== 'function') return;
+  const disabled = readDisabledSet();
+  const tryOne = async (option) => {
+    let list = [];
+    try {
+      list = getTavernRegexes(option) || [];
+    } catch (e) {
+      return false;
+    }
+    if (!Array.isArray(list) || !list.length) return false;
+    let touched = false;
+    await enqueueRegexUpdate(() => updateTavernRegexesWith((l) => {
+      const next = l.slice();
+      for (let i = next.length - 1; i >= 0; i--) {
+        if (next[i] && isManagedRegex(next[i])) {
+          next.splice(i, 1);
+          touched = true;
+        }
+      }
+      for (let i = 0; i < next.length; i++) {
+        const r = next[i];
+        if (r && !isManagedRegex(r) && r.enabled === false && disabled.indexOf(String(r.script_name)) >= 0) {
+          next[i] = Object.assign({}, r, { enabled: true });
+          touched = true;
+        }
+      }
+      return next;
+    }, option));
+    if (touched) writeDisabledSet([]);
+    return true;
+  };
+  let ok = false;
+  try {
+    ok = await tryOne({ type: 'character', name: name });
+  } catch (e) {}
+  if (!ok) {
+    // 仅当当前仍是同一张卡时才用 current 兜底，避免误改新卡
+    const now = currentCharName();
+    if (!now || now === name) {
+      try {
+        await tryOne({ type: 'character', name: 'current' });
+      } catch (e) {}
+    }
+  }
+}
+
+function mountDockApp() {
+  if (lifecycle.mounted || disposed) return;
+  ensureHostStyle();
+  installCallBridge();
+  initDock();
+  mountMenuEntry();
+  ensurePanel();
+  lifecycle.mounted = true;
+  applyAll();
+}
+
+function unmountDockApp() {
+  if (!lifecycle.mounted) return;
+  try {
+    closeDock();
+  } catch (e) {}
+  Object.keys(dockState.items).forEach((n) => removeItem(n));
+  if (dockState.fitTimer) {
+    try { hostWin.clearInterval(dockState.fitTimer); } catch (e) {}
+    dockState.fitTimer = 0;
+  }
+  try { unregisterDockCommand(); } catch (e) {}
+  try {
+    if (callBridgeHandler) hostWin.removeEventListener('message', callBridgeHandler);
+  } catch (e) {}
+  callBridgeInstalled = false;
+  callBridgeHandler = null;
+  try { if (menuObserver) menuObserver.disconnect(); } catch (e) {}
+  menuObserver = null;
+  if (menuRetry) {
+    try { hostWin.clearInterval(menuRetry); } catch (e) {}
+    menuRetry = 0;
+  }
+  if (panelEl) {
+    try { hostDoc.removeEventListener('keydown', onPanelKey, true); } catch (e) {}
+    try { panelEl.remove(); } catch (e) {}
+    panelEl = null;
+  }
+  try {
+    [STYLE_ID, 'st-status-dock-tab', 'st-status-dock-scrim', 'st-status-dock-pane', 'st-status-dock-panel', MENU_SETTINGS_ID]
+      .forEach((id) => {
+        const n = hostDoc.getElementById(id);
+        if (n) n.remove();
+      });
+  } catch (e) {}
+  dockState.tab = null;
+  dockState.scrim = null;
+  dockState.pane = null;
+  dockState.stack = null;
+  dockState.hookedDoc = null;
+  dockState.open = false;
+  dockState.hideCss = '';
+  lifecycle.mounted = false;
+}
+
+/* 离开当前角色卡 / 回到主界面：还原正则并清掉所有界面元素 */
+function leaveCurrentCard() {
+  const prev = lifecycle.lastCharName;
+  if (lifecycle.mounted) unmountDockApp();
+  if (prev) {
+    lifecycle.lastCharName = '';
+    restoreCardRegexesFor(prev);
+  }
+}
+
+function handleChatChanged() {
+  const main = isOnMainScreen();
+  const now = currentCharName();
+  const prev = lifecycle.lastCharName;
+  if (main) {
+    leaveCurrentCard();
+    return;
+  }
+  // 切到另一张角色卡：先卸载旧卡界面并还原旧卡正则，再为新卡重新挂载
+  if (lifecycle.mounted && prev && now && now !== prev) {
+    unmountDockApp();
+    restoreCardRegexesFor(prev);
+    lifecycle.lastCharName = '';
+    later(() => syncLifecycle(), 80);
+    return;
+  }
+  if (!lifecycle.mounted) {
+    mountDockApp();
+    lifecycle.lastCharName = now;
+    return;
+  }
+  scheduleDockRefresh(450);
+  syncSourceRegexes();
+  try {
+    syncTabAppearance();
+    syncDockUi();
+    if (panelEl && panelEl.classList.contains('show')) syncPanel();
+  } catch (e) {}
+}
+
+function syncLifecycle() {
+  if (disposed) return;
+  const main = isOnMainScreen();
+  if (main) {
+    if (lifecycle.mounted || lifecycle.lastCharName) leaveCurrentCard();
+    return;
+  }
+  if (!lifecycle.mounted) {
+    mountDockApp();
+    lifecycle.lastCharName = currentCharName();
+    later(() => {
+      if (!disposed && lifecycle.mounted) syncSourceRegexes();
+    }, 60);
+  }
+}
+
+function startLifecycle() {
+  syncLifecycle();
+  if (!lifecycle.timer) {
+    lifecycle.timer = hostWin.setInterval(() => {
+      if (disposed) return;
+      syncLifecycle();
+    }, 900);
+  }
+  try {
+    hostWin.addEventListener('pagehide', onHostPageHide);
+  } catch (e) {}
+  try {
+    window.addEventListener('pagehide', onHostPageHide);
+  } catch (e) {}
+  try {
+    hostWin.addEventListener('beforeunload', onHostPageHide);
+  } catch (e) {}
+}
+
+function stopLifecycle() {
+  if (lifecycle.timer) {
+    try { hostWin.clearInterval(lifecycle.timer); } catch (e) {}
+    lifecycle.timer = 0;
+  }
+  try { hostWin.removeEventListener('pagehide', onHostPageHide); } catch (e) {}
+  try { window.removeEventListener('pagehide', onHostPageHide); } catch (e) {}
+  try { hostWin.removeEventListener('beforeunload', onHostPageHide); } catch (e) {}
+}
+
+function onHostPageHide() {
+  // 脚本被卸载 / 酒馆页面关闭：还原正则并清掉界面
+  if (disposed) return;
+  dispose();
 }
 
 /* ================= 05-main.js ================= */
@@ -1828,6 +2049,7 @@ function dispose() {
     if (menuObserver) menuObserver.disconnect();
   } catch (e) {}
   unhookTavernEvents();
+  dockState.inited = false;
   try {
     if (callBridgeHandler) hostWin.removeEventListener('message', callBridgeHandler);
   } catch (e) {}
@@ -1843,9 +2065,17 @@ function dispose() {
     if (panelEl) hostDoc.removeEventListener('keydown', onPanelKey, true);
   } catch (e) {}
   try {
+    stopLifecycle();
+  } catch (e) {}
+  try {
+    leaveCurrentCard();
+  } catch (e) {}
+  try {
+    unmountDockApp();
+  } catch (e) {}
+  try {
     unregisterDockCommand();
   } catch (e) {}
-  Object.keys(dockState.items).forEach((n) => removeItem(n));
   try {
     [STYLE_ID, 'st-status-dock-panel', 'st-status-dock-tab', 'st-status-dock-scrim', 'st-status-dock-pane']
       .concat(MENU_IDS)
@@ -1881,12 +2111,8 @@ function dispose() {
       }
     } catch (e) {}
   }
-  ensureHostStyle();
-  installCallBridge();
-  initDock();
-  mountMenuEntry();
-  ensurePanel();
-  applyAll();
+  // 不在角色卡内（主界面）时不挂载任何界面；进入角色卡后再按需挂载
+  startLifecycle();
   apiRef = exposeApi();
   try {
     hostWin.__ST_STATUS_DOCK_DISPOSE__ = dispose;

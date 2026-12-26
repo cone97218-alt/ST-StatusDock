@@ -73,6 +73,7 @@ function dispose() {
     if (menuObserver) menuObserver.disconnect();
   } catch (e) {}
   unhookTavernEvents();
+  dockState.inited = false;
   try {
     if (callBridgeHandler) hostWin.removeEventListener('message', callBridgeHandler);
   } catch (e) {}
@@ -88,9 +89,17 @@ function dispose() {
     if (panelEl) hostDoc.removeEventListener('keydown', onPanelKey, true);
   } catch (e) {}
   try {
+    stopLifecycle();
+  } catch (e) {}
+  try {
+    leaveCurrentCard();
+  } catch (e) {}
+  try {
+    unmountDockApp();
+  } catch (e) {}
+  try {
     unregisterDockCommand();
   } catch (e) {}
-  Object.keys(dockState.items).forEach((n) => removeItem(n));
   try {
     [STYLE_ID, 'st-status-dock-panel', 'st-status-dock-tab', 'st-status-dock-scrim', 'st-status-dock-pane']
       .concat(MENU_IDS)
@@ -126,12 +135,8 @@ function dispose() {
       }
     } catch (e) {}
   }
-  ensureHostStyle();
-  installCallBridge();
-  initDock();
-  mountMenuEntry();
-  ensurePanel();
-  applyAll();
+  // 不在角色卡内（主界面）时不挂载任何界面；进入角色卡后再按需挂载
+  startLifecycle();
   apiRef = exposeApi();
   try {
     hostWin.__ST_STATUS_DOCK_DISPOSE__ = dispose;
