@@ -1,0 +1,134 @@
+/* ================= 启动 / 销毁 ================= */
+let apiRef = null;
+
+function ensureHostStyle() {
+  let el = hostDoc.getElementById(STYLE_ID);
+  if (!el) {
+    el = hostDoc.createElement('style');
+    el.id = STYLE_ID;
+    (hostDoc.head || hostDoc.documentElement).appendChild(el);
+  }
+  el.textContent = PANEL_CSS + DOCK_CSS;
+  dockState.hideCss = '';
+  updateHideCss();
+}
+
+function applyAll() {
+  updateHideCss();
+  syncSourceRegexes();
+  applyDockSetting();
+  if (panelEl && panelEl.classList.contains('show')) {
+    renderSourceList();
+    syncPanel();
+  }
+}
+
+function exposeApi() {
+  const api = {
+    version: VERSION,
+    slug: SLUG,
+    get settings() {
+      return Object.assign({}, settings, { sources: settings.sources.slice() });
+    },
+    setSetting,
+    setSettingValue,
+    getCandidates,
+    syncSourceRegexes,
+    openPanel,
+    closePanel,
+    openDock,
+    closeDock,
+    toggleDock,
+    refresh: () => {
+      renderDock();
+      syncSourceRegexes();
+    },
+  };
+  hostWin.__ST_STATUS_DOCK__ = api;
+  return api;
+}
+
+function dispose() {
+  if (disposed) return;
+  disposed = true;
+  timers.forEach((t) => {
+    try {
+      hostWin.clearTimeout(t);
+    } catch (e) {}
+  });
+  timers.clear();
+  if (menuRetry) {
+    try {
+      hostWin.clearInterval(menuRetry);
+    } catch (e) {}
+    menuRetry = 0;
+  }
+  try {
+    if (menuObserver) menuObserver.disconnect();
+  } catch (e) {}
+  unhookTavernEvents();
+  try {
+    if (callBridgeHandler) hostWin.removeEventListener('message', callBridgeHandler);
+  } catch (e) {}
+  callBridgeInstalled = false;
+  callBridgeHandler = null;
+  try {
+    if (dockState.keyHandler) hostDoc.removeEventListener('keydown', dockState.keyHandler, true);
+  } catch (e) {}
+  try {
+    if (dockState.resizeHandler) hostWin.removeEventListener('resize', dockState.resizeHandler);
+  } catch (e) {}
+  try {
+    if (panelEl) hostDoc.removeEventListener('keydown', onPanelKey, true);
+  } catch (e) {}
+  try {
+    unregisterDockCommand();
+  } catch (e) {}
+  Object.keys(dockState.items).forEach((n) => removeItem(n));
+  try {
+    [STYLE_ID, 'st-status-dock-panel', 'st-status-dock-tab', 'st-status-dock-scrim', 'st-status-dock-pane']
+      .concat(MENU_IDS)
+      .forEach((id) => {
+        const n = hostDoc.getElementById(id);
+        if (n) n.remove();
+      });
+  } catch (e) {}
+  try {
+    if (hostWin.__ST_STATUS_DOCK_DISPOSE__ === dispose) delete hostWin.__ST_STATUS_DOCK_DISPOSE__;
+  } catch (e) {}
+  try {
+    if (hostWin.__ST_STATUS_DOCK__ === apiRef) delete hostWin.__ST_STATUS_DOCK__;
+  } catch (e) {}
+}
+
+(function boot() {
+  try {
+    const prev = hostWin.__ST_STATUS_DOCK_DISPOSE__;
+    if (typeof prev === 'function') {
+      try {
+        prev();
+      } catch (e) {}
+    }
+  } catch (e) {}
+  loadSettings();
+  if (settingsFirstRun) {
+    try {
+      const sug = getCandidates().filter((c) => c.suggested).map((c) => c.name);
+      if (sug.length) {
+        settings.sources = sug;
+        saveSettings();
+      }
+    } catch (e) {}
+  }
+  ensureHostStyle();
+  installCallBridge();
+  initDock();
+  mountMenuEntry();
+  ensurePanel();
+  applyAll();
+  apiRef = exposeApi();
+  try {
+    hostWin.__ST_STATUS_DOCK_DISPOSE__ = dispose;
+  } catch (e) {}
+  console.info('[ST-StatusDock] v' + VERSION + ' 已启动');
+})();

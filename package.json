@@ -1,0 +1,11 @@
+{
+  "name": "st-status-dock",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "通用正则状态栏侧边栏（把角色卡的正则型状态栏收进可拖拽侧边栏/面板）",
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "check": "node --check dist/st-status-dock.js"
+  }
+}

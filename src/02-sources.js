@@ -1,0 +1,274 @@
+/* ================= 正则来源：识别 / 隐藏策略 / 渲染 ================= */
+function hashKey(str) {
+  let h = 5381;
+  const s = String(str || '');
+  for (let i = 0; i < s.length; i++) h = ((h << 5) + h + s.charCodeAt(i)) >>> 0;
+  return h.toString(36);
+}
+
+function isManagedRegex(r) {
+  if (!r) return false;
+  const id = String(r.id || '');
+  const name = String(r.script_name || '');
+  return id.indexOf(DOCK_PREFIX) === 0 || name.indexOf('状态栏侧边栏·') === 0;
+}
+
+function parseFindRegex(str) {
+  const s = String(str || '').trim();
+  const m = s.match(/^\/([\s\S]*)\/([a-z]*)$/);
+  if (!m) return null;
+  try {
+    return new RegExp(m[1], m[2]);
+  } catch (e) {
+    return null;
+  }
+}
+
+/* 从 replaceString 里找第一个有 id/class 的顶层元素，作为在正文里隐藏用的选择器 */
+function findRootSelector(rep) {
+  const s = String(rep || '');
+  const skip = { style: 1, script: 1, link: 1, meta: 1, title: 1, br: 1, hr: 1, head: 1, html: 1, body: 1, template: 1, noscript: 1 };
+  const re = /<([a-zA-Z][\w-]*)\b([^>]*)>/g;
+  let m;
+  let guard = 0;
+  while ((m = re.exec(s)) && guard++ < 40) {
+    const tag = m[1].toLowerCase();
+    if (skip[tag]) continue;
+    const attrs = m[2] || '';
+    const idm = attrs.match(/\bid\s*=\s*["']([^"']+)["']/i);
+    if (idm && idm[1]) return '#' + cssEscape(idm[1]);
+    const cm = attrs.match(/\bclass\s*=\s*["']([^"']+)["']/i);
+    if (cm && cm[1]) {
+      const cls = cm[1].trim().split(/\s+/)[0];
+      if (cls) return '.' + cssEscape(cls);
+    }
+  }
+  return '';
+}
+
+function cssEscape(s) {
+  try {
+    if (typeof hostWin.CSS !== 'undefined' && hostWin.CSS && typeof hostWin.CSS.escape === 'function') return hostWin.CSS.escape(String(s));
+  } catch (e) {}
+  return String(s).replace(/([^\w-])/g, '\\$1');
+}
+
+function analyzeRegex(r) {
+  const name = String(r.script_name || '');
+  const rep = String(r.replace_string || '');
+  const find = String(r.find_regex || '');
+  const fullDoc = /<!DOCTYPE|<html[\s>]/i.test(rep);
+  const selector = findRootSelector(rep);
+  const usesCaptures = /\$[1-9]/.test(rep);
+  let strategy = 'css';
+  if (fullDoc || !selector) {
+    // 整页 HTML（酒馆助手会渲染成 iframe）或拿不到根选择器：改用「停用原正则 + 隐藏占位符」
+    strategy = 'disable';
+  }
+  // 简单判断：findRegex 是否只是匹配一个占位标签（没有捕获组）
+  let hasGroups = false;
+  try {
+    const re = parseFindRegex(find);
+    if (re) hasGroups = re.source.replace(/\\\(/g, '').indexOf('(') >= 0;
+  } catch (e) {}
+  return {
+    name: name,
+    find: find,
+    replace: rep,
+    selector: selector,
+    fullDoc: fullDoc,
+    usesCaptures: usesCaptures,
+    strategy: strategy,
+    findHasGroups: hasGroups,
+    suggested: false,
+  };
+}
+
+function suggestRegex(r) {
+  const name = String(r.script_name || '');
+  const rep = String(r.replace_string || '');
+  if (/状态|status|面板|栏|信息|属性|hud|dashboard|面板/i.test(name)) return true;
+  if (/StatusPlaceHolder|status[-_]?(bar|panel|impl)/i.test(rep)) return true;
+  if (rep.length > 900 && /<style[\s>]/i.test(rep) && /<(script|div|section|aside)[\s>]/i.test(rep)) return true;
+  return false;
+}
+
+function getCandidates() {
+  const list = getCharRegexes();
+  const out = [];
+  list.forEach((r) => {
+    if (!r || isManagedRegex(r)) return;
+    const dest = r.destination;
+    if (dest && dest.display === false) return;
+    const rep = String(r.replace_string || '');
+    if (!rep || rep.length < 10) return;
+    const info = analyzeRegex(r);
+    info.enabled = r.enabled !== false;
+    info.id = String(r.id || '');
+    info.suggested = suggestRegex(r);
+    info.len = rep.length;
+    out.push(info);
+  });
+  out.sort((a, b) => {
+    if (a.suggested !== b.suggested) return a.suggested ? -1 : 1;
+    return a.name.localeCompare(b.name, 'zh-Hans-CN');
+  });
+  return out;
+}
+
+function selectedCandidates() {
+  const names = settings.sources || [];
+  return getCandidates().filter((c) => names.indexOf(c.name) >= 0);
+}
+
+/* ---- 隐藏正文里的原状态栏：按策略停用原正则 / 维护隐藏占位符正则 ---- */
+function hideRegexName(name) {
+  return '状态栏侧边栏·隐藏·' + name;
+}
+function hideRegexId(name) {
+  return DOCK_PREFIX + '-hide-' + hashKey(name);
+}
+
+function makeHideRegex(cand) {
+  return {
+    id: hideRegexId(cand.name),
+    script_name: hideRegexName(cand.name),
+    enabled: true,
+    find_regex: cand.find,
+    replace_string: '',
+    trim_strings: [],
+    source: { user_input: false, ai_output: true, slash_command: false, world_info: false, reasoning: false },
+    destination: { display: true, prompt: false },
+    run_on_edit: true,
+    min_depth: null,
+    max_depth: null,
+  };
+}
+
+let sourceRetry = 0;
+async function syncSourceRegexes() {
+  try {
+    if (typeof updateTavernRegexesWith !== 'function' || typeof getTavernRegexes !== 'function') {
+      if (sourceRetry < 12) {
+        sourceRetry += 1;
+        later(() => syncSourceRegexes(), 700);
+      }
+      return;
+    }
+    sourceRetry = 0;
+    const list = getCharRegexes();
+    const cands = getCandidates();
+    const byName = {};
+    cands.forEach((c) => { byName[c.name] = c; });
+    const selected = settings.enabled ? (settings.sources || []).filter((n) => byName[n]) : [];
+    const disabled = readDisabledSet();
+    const needDisable = {};
+    const needRestore = {};
+    selected.forEach((n) => {
+      const c = byName[n];
+      if (!c) return;
+      if (settings.hideInChat && c.strategy === 'disable') needDisable[n] = c;
+      else needRestore[n] = true;
+    });
+    // 之前被我们停用、现在不需要停用的，恢复
+    disabled.forEach((n) => {
+      if (!needDisable[n]) needRestore[n] = true;
+    });
+    const wantHide = {};
+    Object.keys(needDisable).forEach((n) => { wantHide[hideRegexId(n)] = makeHideRegex(needDisable[n]); });
+    let changed = false;
+    const updater = (l) => {
+      const next = l.slice();
+      // 1) 原正则启用/停用
+      Object.keys(needDisable).forEach((n) => {
+        const i = next.findIndex((r) => r && !isManagedRegex(r) && r.script_name === n);
+        if (i >= 0 && next[i].enabled !== false) {
+          next[i] = Object.assign({}, next[i], { enabled: false });
+          changed = true;
+        }
+      });
+      Object.keys(needRestore).forEach((n) => {
+        const i = next.findIndex((r) => r && !isManagedRegex(r) && r.script_name === n);
+        if (i >= 0 && next[i].enabled === false) {
+          next[i] = Object.assign({}, next[i], { enabled: true });
+          changed = true;
+        }
+      });
+      // 2) 隐藏占位符正则：增/改/删
+      for (let i = next.length - 1; i >= 0; i--) {
+        const r = next[i];
+        if (!r || !isManagedRegex(r)) continue;
+        const id = String(r.id || '');
+        if (!wantHide[id]) {
+          next.splice(i, 1);
+          changed = true;
+        } else {
+          const w = wantHide[id];
+          if (r.find_regex !== w.find_regex || r.replace_string !== '' || r.enabled !== true) {
+            next[i] = Object.assign({}, r, { find_regex: w.find_regex, replace_string: '', enabled: true });
+            changed = true;
+          }
+          delete wantHide[id];
+        }
+      }
+      Object.keys(wantHide).forEach((id) => {
+        next.push(wantHide[id]);
+        changed = true;
+      });
+      return next;
+    };
+    await enqueueRegexUpdate(() => updateTavernRegexesWith(updater, { type: 'character', name: 'current' }));
+    // 记录我们停用过哪些原正则
+    const nextDisabled = Object.keys(needDisable);
+    const prev = disabled.slice().sort().join('|');
+    if (prev !== nextDisabled.slice().sort().join('|')) writeDisabledSet(nextDisabled);
+    if (changed) later(() => scheduleDockRefresh(120), 120);
+  } catch (e) {
+    console.warn('[ST-StatusDock] 状态栏来源同步失败', e);
+  }
+}
+
+/* ---- 对最新一楼跑状态栏正则 ---- */
+function renderSourceHtml(cand, snapshot) {
+  const raw = String(snapshot.raw || '');
+  const re = parseFindRegex(cand.find);
+  let out = '';
+  if (re) {
+    try {
+      const replaced = raw.replace(re, cand.replace);
+      if (replaced !== raw) out = replaced;
+    } catch (e) {}
+  }
+  if (!out) {
+    // 本楼没匹配到占位符：若模板不依赖捕获组，直接按原模板渲染（纯变量驱动的状态栏）
+    if (!/\$[1-9]/.test(cand.replace)) out = cand.replace;
+  }
+  if (!out) return '';
+  out = applyMacros(out);
+  return out;
+}
+
+function buildSourceDoc(html, snapshot) {
+  const shim = buildBridgeShim(snapshot);
+  const baseCss = '<style>html,body{margin:0!important;padding:0!important;background:transparent!important;}html{overflow-x:hidden!important;}body{padding:0 2px 4px!important;box-sizing:border-box!important;}</style>';
+  if (/<html[\s>]/i.test(html)) {
+    let doc = html;
+    if (/<head[^>]*>/i.test(doc)) doc = doc.replace(/<head[^>]*>/i, (m) => m + baseCss + shim);
+    else doc = baseCss + shim + doc;
+    return doc;
+  }
+  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + baseCss + shim + '</head><body>' + html + '</body></html>';
+}
+
+function buildHideCss() {
+  if (!settings.enabled || !settings.hideInChat) return '';
+  const list = selectedCandidates();
+  let css = '';
+  list.forEach((c) => {
+    if (c.strategy === 'css' && c.selector) {
+      const sel = c.selector;
+      css += '#chat .mes_text ' + sel + ' { display: none !important; }\n';
+    }
+  });
+  return css;
+}
