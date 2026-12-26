@@ -14,9 +14,12 @@ const PANEL_ICON = {
 const PANEL_CHECK_URI = "url(\"data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 12 12' fill='none' stroke='%23241a0a' stroke-width='2.2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M2.4 6.4l2.4 2.4 4.8-5.4'/%3E%3C/svg%3E\")";
 
 const PANEL_CSS = `
-#st-status-dock-panel { position: fixed; inset: 0; z-index: 2147483600; display: flex; align-items: center; justify-content: center; padding: 12px; box-sizing: border-box; background: rgba(6,7,10,.62); -webkit-backdrop-filter: blur(3px); backdrop-filter: blur(3px); font-family: "Noto Serif SC","Songti SC","PingFang SC","Microsoft YaHei",serif; opacity: 0; visibility: hidden; pointer-events: none; transition: opacity .2s ease, visibility .2s ease, background-color .28s ease; }
-#st-status-dock-panel.show { opacity: 1; visibility: visible; pointer-events: auto; }
-#st-status-dock-panel[data-panel-theme="light"] { background: rgba(46,36,20,.42); }
+#st-status-dock-panel { position: fixed; inset: 0; z-index: 2147483600; display: flex; align-items: center; justify-content: center; padding: 12px; box-sizing: border-box; background: transparent; font-family: "Noto Serif SC","Songti SC","PingFang SC","Microsoft YaHei",serif; visibility: hidden; pointer-events: none; transition: visibility 0s linear .2s; }
+/* 遮罩单独一层做淡入淡出：卡片本身始终 100% 不透明，不会出现半透明/透明字体的过渡帧 */
+#st-status-dock-panel::before { content: ""; position: absolute; inset: 0; background: rgba(6,7,10,.62); opacity: 0; pointer-events: none; transition: opacity .18s ease, background-color .28s ease; }
+#st-status-dock-panel[data-panel-theme="light"]::before { background: rgba(46,36,20,.42); }
+#st-status-dock-panel.show { visibility: visible; pointer-events: auto; transition: visibility 0s linear 0s; }
+#st-status-dock-panel.show::before { opacity: 1; }
 #st-status-dock-panel *, #st-status-dock-panel *::before, #st-status-dock-panel *::after { box-sizing: border-box; }
 
 /* ---- 日 / 夜配色变量（默认夜间） ---- */
@@ -123,8 +126,8 @@ const PANEL_CSS = `
 #st-status-dock-panel .st-sd-card, #st-status-dock-panel .st-sd-body, #st-status-dock-panel .st-sd-sec, #st-status-dock-panel .st-sd-foot, #st-status-dock-panel .st-sd-hero, #st-status-dock-panel .st-sd-src, #st-status-dock-panel .st-sd-icon-opt, #st-status-dock-panel .st-sd-sw, #st-status-dock-panel .st-sd-seg, #st-status-dock-panel .st-sd-ghost, #st-status-dock-panel .st-sd-btn, #st-status-dock-panel input[type=text], #st-status-dock-panel .st-sd-look, #st-status-dock-panel .st-sd-chip, #st-status-dock-panel .st-sd-sw-art, #st-status-dock-panel .st-sd-sw-auto, #st-status-dock-panel .st-sd-hbtn, #st-status-dock-panel .st-sd-mark, #st-status-dock-panel .st-sd-cb, #st-status-dock-panel .st-sd-sec-head, #st-status-dock-panel .st-sd-name, #st-status-dock-panel .st-sd-desc, #st-status-dock-panel .st-sd-hint, #st-status-dock-panel .st-sd-label, #st-status-dock-panel .st-sd-sec-title, #st-status-dock-panel .st-sd-src-name, #st-status-dock-panel .st-sd-src-meta, #st-status-dock-panel .st-sd-sw-name, #st-status-dock-panel .st-sd-sw-sub, #st-status-dock-panel .st-sd-pv-txt, #st-status-dock-panel .st-sd-foot-note, #st-status-dock-panel .st-sd-tag, #st-status-dock-panel .st-sd-sub2, #st-status-dock-panel .st-sd-dot { transition: background-color .28s ease, color .28s ease, border-color .28s ease, box-shadow .28s ease; }
 
 /* ---- 卡片 ---- */
-#st-status-dock-panel .st-sd-card { width: min(100%, 460px); max-height: 90vh; max-height: 90dvh; display: flex; flex-direction: column; overflow: hidden; background: linear-gradient(180deg, var(--p-bg-a) 0%, var(--p-bg-b) 100%); color: var(--p-fg); border: 1px solid var(--p-card-bd); border-radius: 18px; box-shadow: var(--p-card-sh); transform: translateY(14px) scale(.965); opacity: .5; transition: transform .26s cubic-bezier(.22,.61,.36,1), opacity .22s ease, background-color .28s ease, border-color .28s ease, box-shadow .28s ease; }
-#st-status-dock-panel.show .st-sd-card { transform: none; opacity: 1; }
+#st-status-dock-panel .st-sd-card { position: relative; z-index: 1; width: min(100%, 460px); max-height: 90vh; max-height: 90dvh; display: flex; flex-direction: column; overflow: hidden; background: linear-gradient(180deg, var(--p-bg-a) 0%, var(--p-bg-b) 100%); color: var(--p-fg); border: 1px solid var(--p-card-bd); border-radius: 18px; box-shadow: var(--p-card-sh); transform: translateY(12px) scale(.98); transition: transform .24s cubic-bezier(.22,.61,.36,1), background-color .28s ease, border-color .28s ease, box-shadow .28s ease; }
+#st-status-dock-panel.show .st-sd-card { transform: none; }
 
 /* ---- 顶栏：跟随当前主题的名画底纹 + 日/夜切换 + 关闭 ---- */
 #st-status-dock-panel .st-sd-head { position: relative; flex: 0 0 auto; display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 14px 15px 13px; background: radial-gradient(130% 150% at 100% 0%, rgba(226,185,111,.22), rgba(226,185,111,0) 58%), linear-gradient(100deg, rgba(10,11,15,.9) 0%, rgba(10,11,15,.62) 48%, rgba(10,11,15,.26) 100%), var(--sd-bg, #1b1e25); background-color: var(--p-head-base); border-bottom: 1px solid var(--p-head-bd); color: var(--p-head-fg); overflow: hidden; transition: background-color .28s ease, border-color .28s ease, color .28s ease; }
@@ -143,10 +146,12 @@ const PANEL_CSS = `
 #st-status-dock-panel .st-sd-hbtn#st-sd-panel-theme-btn svg { transition: transform .35s cubic-bezier(.3,1.3,.5,1); }
 #st-status-dock-panel .st-sd-hbtn#st-sd-panel-theme-btn:active svg { transform: rotate(90deg); }
 
-/* ---- 滚动区：不显示滚动条，内容超出时底部渐隐提示（仍可滑动/滚轮） ---- */
-#st-status-dock-panel .st-sd-body { flex: 1 1 auto; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 12px 13px 10px; scrollbar-width: none; -ms-overflow-style: none; }
+/* ---- 滚动区：不显示滚动条，内容超出时底部渐隐提示（独立渐隐层，不用 mask，避免合成闪烁） ---- */
+#st-status-dock-panel .st-sd-body-wrap { position: relative; flex: 1 1 auto; min-height: 0; display: flex; }
+#st-status-dock-panel .st-sd-body { flex: 1 1 100%; min-width: 0; min-height: 0; overflow-y: auto; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; padding: 12px 13px 10px; scrollbar-width: none; -ms-overflow-style: none; }
 #st-status-dock-panel .st-sd-body::-webkit-scrollbar { display: none; width: 0; height: 0; }
-#st-status-dock-panel .st-sd-body.has-more { -webkit-mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), rgba(0,0,0,0) 100%); mask-image: linear-gradient(to bottom, #000 calc(100% - 26px), rgba(0,0,0,0) 100%); }
+#st-status-dock-panel .st-sd-fade { position: absolute; left: 0; right: 0; bottom: 0; height: 30px; pointer-events: none; opacity: 0; transition: opacity .18s ease; background: linear-gradient(to bottom, rgba(0,0,0,0) 0%, var(--p-bg-b) 94%); }
+#st-status-dock-panel .st-sd-body-wrap.has-more .st-sd-fade { opacity: 1; }
 
 /* ---- 总开关 ---- */
 #st-status-dock-panel .st-sd-hero { display: flex; align-items: center; gap: 12px; padding: 12px 13px; margin-bottom: 10px; border-radius: 13px; background: var(--p-hero-bg); border: 1px solid var(--p-hero-bd); }
@@ -413,9 +418,10 @@ function toggleFold(key) {
 function updatePanelScrollHint() {
   if (!panelEl) return;
   const body = panelEl.querySelector('.st-sd-body');
-  if (!body) return;
+  const wrap = panelEl.querySelector('.st-sd-body-wrap');
+  if (!body || !wrap) return;
   const more = body.scrollHeight - body.scrollTop - body.clientHeight > 6;
-  body.classList.toggle('has-more', more);
+  wrap.classList.toggle('has-more', more);
 }
 
 function scheduleScrollHint() {
@@ -549,7 +555,8 @@ function buildThemeGridHtml() {
 }
 
 function foldHeadHtml(key, title, chipId, chipText, extraTools) {
-  return '<div class="st-sd-sec-head" data-fold="' + key + '" role="button" tabindex="0" aria-expanded="true" aria-label="' + escHtml(title) + '（点击展开/折叠）">' +
+  const open = foldState(key);
+  return '<div class="st-sd-sec-head" data-fold="' + key + '" role="button" tabindex="0" aria-expanded="' + (open ? 'true' : 'false') + '" aria-label="' + escHtml(title) + '（点击展开/折叠）">' +
     '<div class="st-sd-sec-title"><i class="st-sd-dot"></i>' + escHtml(title) + '<span class="st-sd-chip" id="' + chipId + '">' + escHtml(chipText) + '</span></div>' +
     '<div class="st-sd-sec-tools">' + (extraTools || '') + '<span class="st-sd-chev" aria-hidden="true">' + PANEL_ICON.chevron + '</span></div>' +
   '</div>';
@@ -575,20 +582,21 @@ function ensurePanel() {
           '<button type="button" class="st-sd-hbtn" data-act="close" aria-label="关闭" title="关闭">' + PANEL_ICON.close + '</button>' +
         '</div>' +
       '</div>' +
+      '<div class="st-sd-body-wrap">' +
       '<div class="st-sd-body">' +
         '<div class="st-sd-hero">' +
           '<div class="st-sd-info"><div class="st-sd-name">启用状态栏侧边栏</div><div class="st-sd-desc">把角色卡里的正则型状态栏从正文楼层抽出来，收进可拖拽的侧边栏 / 面板里显示。</div></div>' +
           '<button type="button" class="st-sd-sw" data-key="enabled" role="switch" aria-label="启用状态栏侧边栏"></button>' +
         '</div>' +
         '<div class="st-sd-sections" id="st-sd-sections">' +
-          '<section class="st-sd-sec" data-sec="sources">' +
+          '<section class="st-sd-sec' + (foldState('sources') ? '' : ' folded') + '" data-sec="sources">' +
             foldHeadHtml('sources', '状态栏来源', 'st-sd-src-count', '已选 0 / 0', '<button type="button" class="st-sd-ghost" data-act="refresh-src" title="重新扫描当前角色卡的正则">' + PANEL_ICON.refresh + '刷新</button>') +
             '<div class="st-sd-sec-body"><div class="st-sd-sec-inner">' +
               '<div class="st-sd-src-list" id="st-sd-src-list"></div>' +
               '<div class="st-sd-hint">自动推荐名字 / 内容像状态栏的正则；勾选多个时在面板里纵向堆叠显示。<b>整页 HTML</b> 会停用原正则并加一条隐藏占位符正则；<b>内联 HTML</b> 保留原正则，只在正文里用 CSS 隐藏。</div>' +
             '</div></div>' +
           '</section>' +
-          '<section class="st-sd-sec" data-sec="display">' +
+          '<section class="st-sd-sec' + (foldState('display') ? '' : ' folded') + '" data-sec="display">' +
             foldHeadHtml('display', '显示与调出', 'st-sd-display-chip', '侧边栏 · 窗口 · 400px') +
             '<div class="st-sd-sec-body"><div class="st-sd-sec-inner">' +
               '<div class="st-sd-row">' +
@@ -618,7 +626,7 @@ function ensurePanel() {
               '</div>' +
             '</div></div>' +
           '</section>' +
-          '<section class="st-sd-sec" data-sec="look" id="st-sd-sec-look">' +
+          '<section class="st-sd-sec' + (foldState('look') ? '' : ' folded') + '" data-sec="look" id="st-sd-sec-look">' +
             foldHeadHtml('look', '侧边标签外观', 'st-sd-look-note', '主题 · 跟随酒馆主题') +
             '<div class="st-sd-sec-body"><div class="st-sd-sec-inner">' +
               '<div class="st-sd-look">' +
@@ -643,6 +651,8 @@ function ensurePanel() {
             '</div></div>' +
           '</section>' +
         '</div>' +
+      '</div>' +
+      '<div class="st-sd-fade" aria-hidden="true"></div>' +
       '</div>' +
       '<div class="st-sd-foot">' +
         '<span class="st-sd-foot-note">改动即时生效 · 自动保存</span>' +
