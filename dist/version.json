@@ -1,6 +1,6 @@
 {
-  "version": "0.8.1",
-  "buildHash": "daef1256ddf8a22b",
-  "builtAt": "2026-12-26T19:57:34.947Z",
+  "version": "0.8.2",
+  "buildHash": "4825c11c33b88f73",
+  "builtAt": "2026-12-26T20:06:34.614Z",
   "bundle": "dist/st-status-dock.js"
 }

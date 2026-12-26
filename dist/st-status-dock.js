@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.8.1 | 通用状态栏侧边栏 | built 2026-12-26T19:57:34.837Z */
+/*! ST-StatusDock v0.8.2 | 通用状态栏侧边栏 | built 2026-12-26T20:06:34.425Z */
 (function () {
 'use strict';
-const VERSION = "0.8.1";
+const VERSION = "0.8.2";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -367,6 +367,7 @@ const FOLD_KEYS = ['sources', 'display', 'look'];
 let settings = Object.assign({}, DEFAULT_SETTINGS);
 
 let settingsFirstRun = false;
+let sourcesAutoV = 0; // 本地记录里「自动推荐」规则版本；旧版本（<2）曾把大段 HTML 正则全当状态栏，升级时重选一次
 function loadSettings() {
   let obj = null;
   try {
@@ -376,6 +377,7 @@ function loadSettings() {
   } catch (e) {
     obj = null;
   }
+  sourcesAutoV = obj && typeof obj.sourcesAutoV === 'number' ? obj.sourcesAutoV : 0;
   settings = Object.assign({}, DEFAULT_SETTINGS, obj && typeof obj === 'object' ? obj : {});
   BOOL_KEYS.forEach((k) => {
     settings[k] = settings[k] !== false;
@@ -421,6 +423,7 @@ function saveSettings() {
     out.sources = settings.sources.slice();
     out.tabLabels = Object.assign({}, settings.tabLabels || {});
     out.folds = Object.assign({}, settings.folds || {});
+    out.sourcesAutoV = 2;
     out.mode = settings.mode;
     out.size = settings.size;
     hostWin.localStorage.setItem(LS_KEY, JSON.stringify(out));
@@ -531,9 +534,10 @@ function analyzeRegex(r) {
 function suggestRegex(r) {
   const name = String(r.script_name || '');
   const rep = String(r.replace_string || '');
-  if (/状态|status|面板|栏|信息|属性|hud|dashboard|面板/i.test(name)) return true;
-  if (/StatusPlaceHolder|status[-_]?(bar|panel|impl)/i.test(rep)) return true;
-  if (rep.length > 900 && /<style[\s>]/i.test(rep) && /<(script|div|section|aside)[\s>]/i.test(rep)) return true;
+  // 只看名字 / 模板里是否明确像「状态栏」，不再把所有大段 HTML 模板（商店、地图、对话框…）都当成状态栏
+  if (/状态|status|属性面板|人物面板|角色面板|成长日志|hud|dashboard/i.test(name)) return true;
+  if (/StatusPlaceHolder|status[-_ ]?(bar|panel|hud|impl)|状态栏/i.test(rep)) return true;
+  if (/(?:id|class)\s*=\s*["'][^"']*(?:status[-_]?(?:bar|panel|hud)|statusbar|hud)[^"']*["']/i.test(rep)) return true;
   return false;
 }
 
@@ -545,7 +549,8 @@ function getCandidates() {
     const dest = r.destination;
     if (dest && dest.display === false) return;
     const rep = String(r.replace_string || '');
-    if (!rep || rep.length < 10) return;
+    if (!rep || rep.length < 40) return;
+    if (!/<[a-zA-Z][\w-]*[\s>\/]/.test(rep)) return;
     const info = analyzeRegex(r);
     info.enabled = r.enabled !== false;
     info.id = String(r.id || '');
@@ -701,20 +706,62 @@ async function syncSourceRegexes() {
 }
 
 /* ---- 对最新一楼跑状态栏正则 ---- */
+/* 展开替换模板里的 $1..$99 / $& / $$ / $` / $'（与酒馆正则替换语义一致） */
+function expandReplace(tpl, match) {
+  return String(tpl || '').replace(/\$(\$|&|`|'|\d{1,2})/g, (all, k) => {
+    if (k === '$') return '$';
+    if (k === '&') return match[0] != null ? match[0] : '';
+    if (k === '`') return String(match.input || '').slice(0, match.index);
+    if (k === "'") return String(match.input || '').slice(match.index + match[0].length);
+    const idx = parseInt(k, 10);
+    return idx >= 1 && idx < match.length && match[idx] != null ? match[idx] : '';
+  });
+}
+
+/* 有些状态栏模板外面包着 markdown 代码围栏（--- + ```html ... ```），进 iframe 前要剥掉，
+   否则围栏和分隔线会当成正文文字显示在状态栏上方 */
+function unwrapStatusHtml(html) {
+  let s = String(html || '').trim();
+  s = s.replace(/^(?:-{3,}\s*)+/, '').trim();
+  const open = s.match(/^```[a-zA-Z0-9_-]*[ \t]*\r?\n/);
+  if (open) {
+    const close = s.lastIndexOf('```');
+    if (close > open[0].length) {
+      const inner = s.slice(open[0].length, close).trim();
+      if (/<(?:!doctype|html|body|div|section|style|script|table|aside|main)\b/i.test(inner)) s = inner;
+    }
+  } else {
+    const m = s.match(/```[a-zA-Z0-9_-]*[ \t]*\r?\n([\s\S]*)```\s*$/);
+    if (m && /<(?:!doctype|html|body|div|section|style|script|table|aside|main)\b/i.test(m[1])) s = m[1].trim();
+  }
+  return s;
+}
+
 function renderSourceHtml(cand, snapshot) {
   const raw = String(snapshot.raw || '');
   const re = parseFindRegex(cand.find);
   let out = '';
   if (re) {
     try {
-      const replaced = raw.replace(re, cand.replace);
-      if (replaced !== raw) out = replaced;
+      const flags = re.flags.indexOf('g') >= 0 ? re.flags : re.flags + 'g';
+      const gre = new RegExp(re.source, flags);
+      const parts = [];
+      let m;
+      let guard = 0;
+      while ((m = gre.exec(raw)) && guard++ < 30) {
+        if (m[0] === '') { gre.lastIndex++; continue; }
+        // 只取「这一处命中被替换成的 HTML」，不保留命中之外的正文
+        parts.push(expandReplace(cand.replace, m));
+      }
+      if (parts.length) out = parts.join('\n');
     } catch (e) {}
   }
   if (!out) {
     // 本楼没匹配到占位符：若模板不依赖捕获组，直接按原模板渲染（纯变量驱动的状态栏）
     if (!/\$[1-9]/.test(cand.replace)) out = cand.replace;
   }
+  if (!out) return '';
+  out = unwrapStatusHtml(out);
   if (!out) return '';
   out = applyMacros(out);
   return out;
@@ -1642,7 +1689,7 @@ const TAB_ICONS = {
 };
 
 const DOCK_CSS = `
-#st-status-dock-tab { position: fixed; left: 0; top: 50%; transform: translateY(-50%); z-index: 2147483200; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; width: 32px; padding: 11px 0 13px; box-sizing: border-box; border: 1px solid var(--sd-border, rgba(255,255,255,.28)); border-left: 0; border-radius: 0 12px 12px 0; background: var(--sd-bg, rgba(28,30,34,.92)); color: var(--sd-fg, #ececec); font-family: "Noto Serif SC","Songti SC",serif; cursor: grab; box-shadow: var(--sd-shadow, 2px 4px 16px rgba(0,0,0,.38)), inset 0 1px 0 var(--sd-inner, rgba(255,255,255,.16)); user-select: none; touch-action: none; -webkit-tap-highlight-color: transparent; opacity: 0; visibility: hidden; pointer-events: none; will-change: opacity; transition: opacity .18s ease, visibility .18s ease, filter .15s ease; }
+#st-status-dock-tab { position: fixed; left: 0; top: 50%; transform: translateY(-50%); z-index: 2147483255; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; width: 32px; padding: 11px 0 13px; box-sizing: border-box; border: 1px solid var(--sd-border, rgba(255,255,255,.28)); border-left: 0; border-radius: 0 12px 12px 0; background: var(--sd-bg, rgba(28,30,34,.92)); color: var(--sd-fg, #ececec); font-family: "Noto Serif SC","Songti SC",serif; cursor: grab; box-shadow: var(--sd-shadow, 2px 4px 16px rgba(0,0,0,.38)), inset 0 1px 0 var(--sd-inner, rgba(255,255,255,.16)); user-select: none; touch-action: none; -webkit-tap-highlight-color: transparent; opacity: 0; visibility: hidden; pointer-events: none; will-change: opacity; transition: opacity .18s ease, visibility .18s ease, filter .15s ease; }
 #st-status-dock-tab.show { opacity: 1; visibility: visible; pointer-events: auto; }
 #st-status-dock-tab.dragging { cursor: grabbing; opacity: .92; }
 #st-status-dock-tab:hover { filter: brightness(1.07) saturate(1.05); }
@@ -1828,6 +1875,9 @@ function applyTabPosition() {
 function installTabDrag(tab) {
   let dragging = false;
   let startX = 0, startY = 0, origX = 0, origY = 0, moved = false;
+  let rafId = 0;
+  let lastPoint = null;
+  const TAP_SLOP = 12; // 点击容差：位移小于该值一律算点击（手指轻点时的抖动不触发拖动）
   const point = (e) => {
     if (e.touches && e.touches[0]) return { x: e.touches[0].clientX, y: e.touches[0].clientY };
     return { x: e.clientX, y: e.clientY };
@@ -1838,6 +1888,7 @@ function installTabDrag(tab) {
     const r = tab.getBoundingClientRect();
     dragging = true;
     moved = false;
+    lastPoint = null;
     startX = p.x;
     startY = p.y;
     origX = r.left;
@@ -1850,15 +1901,13 @@ function installTabDrag(tab) {
       e.preventDefault();
     } catch (err) {}
   };
-  let rafId = 0;
-  let lastPoint = null;
   const flushMove = () => {
     rafId = 0;
     if (!dragging || !lastPoint) return;
     const p = lastPoint;
     const dx = p.x - startX;
     const dy = p.y - startY;
-    if (!moved && Math.abs(dx) + Math.abs(dy) < 6) return;
+    if (!moved && Math.abs(dx) + Math.abs(dy) < TAP_SLOP) return;
     moved = true;
     const w = tab.offsetWidth || 32;
     const h = tab.offsetHeight || 96;
@@ -1880,11 +1929,11 @@ function installTabDrag(tab) {
         rafId = hostWin.setTimeout(flushMove, 16);
       }
     }
-    try {
-      e.preventDefault();
-    } catch (err) {}
+    if (moved) {
+      try { e.preventDefault(); } catch (err) {}
+    }
   };
-  const up = () => {
+  const finish = (allowOpen) => {
     if (!dragging) return;
     if (rafId) {
       try {
@@ -1896,14 +1945,15 @@ function installTabDrag(tab) {
     flushMove();
     dragging = false;
     tab.classList.remove('dragging');
+    if (!moved) {
+      if (allowOpen) openDock();
+      return;
+    }
+    // 真正拖动过：短时间屏蔽浏览器随后补发的 click，避免拖完又误触打开
     dockState.dragSuppressClick = true;
     later(() => {
       dockState.dragSuppressClick = false;
     }, 400);
-    if (!moved) {
-      openDock();
-      return;
-    }
     const pos = dockState.tabPos;
     if (pos) {
       const w = tab.offsetWidth || 32;
@@ -1921,10 +1971,10 @@ function installTabDrag(tab) {
   };
   tab.addEventListener('pointerdown', down);
   tab.addEventListener('pointermove', move);
-  tab.addEventListener('pointerup', up);
-  tab.addEventListener('pointercancel', up);
+  tab.addEventListener('pointerup', () => finish(true));
+  tab.addEventListener('pointercancel', () => finish(false));
   tab.addEventListener('pointerleave', (e) => {
-    if (dragging && e.buttons === 0) up();
+    if (dragging && e.buttons === 0) finish(true);
   });
 }
 
@@ -1937,17 +1987,13 @@ function ensureDockDom() {
     tab.title = '展开状态栏（可拖动到左/右边缘）';
     tab.innerHTML = '<span class="st-sd-tab-ico" data-icon=""></span><span class="st-sd-tab-label"></span>';
     tab.addEventListener('click', (e) => {
-      if (e.detail && e.detail !== 0) {
+      // 无论哪个分支都吞掉冒泡：避免被页面上的翻页 / 全局点击脚本当成普通点击
+      try {
         e.preventDefault();
         e.stopPropagation();
-        return;
-      }
-      if (dockState.dragSuppressClick) {
-        e.preventDefault();
-        e.stopPropagation();
-        return;
-      }
-      openDock();
+      } catch (err) {}
+      if (dockState.dragSuppressClick) return;
+      if (!dockState.open) openDock();
     });
     (hostDoc.body || hostDoc.documentElement).appendChild(tab);
     dockState.tab = tab;
@@ -2173,9 +2219,11 @@ function renderDock() {
   }
   const oldHint = stack.querySelector('.st-sd-empty-hint');
   if (oldHint) oldHint.remove();
-  const snapshot = buildSnapshot();
+  let snapshot = {};
+  try { snapshot = buildSnapshot(); } catch (e) { snapshot = {}; }
   selected.forEach((cand) => {
-    const html = renderSourceHtml(cand, snapshot);
+    let html = '';
+    try { html = renderSourceHtml(cand, snapshot); } catch (e) { html = ''; }
     let item = dockState.items[cand.name];
     if (!item) {
       const wrap = hostDoc.createElement('div');
@@ -2204,8 +2252,10 @@ function renderDock() {
     if (item.html === html && item.frame) return;
     const prevHint = item.wrap.querySelector('.st-sd-empty-hint');
     if (prevHint) prevHint.remove();
+    let doc = '';
+    try { doc = buildSourceDoc(html, snapshot); } catch (e) { doc = ''; }
+    if (!doc) return;
     item.html = html;
-    const doc = buildSourceDoc(html, snapshot);
     if (!item.frame) createFrame(item, doc, false);
     else createFrame(item, doc, true);
   });
@@ -2218,7 +2268,9 @@ function scheduleDockRefresh(delay) {
     dockState.refreshTimer = 0;
     if (!settings.enabled) return;
     updateHideCss();
-    if (dockState.open || Object.keys(dockState.items).length > 0) renderDock();
+    if (dockState.open || Object.keys(dockState.items).length > 0) {
+      try { renderDock(); } catch (e) { console.warn('[ST-StatusDock] 刷新状态栏失败', e); }
+    }
     if (panelEl && panelEl.classList.contains('show')) renderSourceList();
   }, typeof delay === 'number' ? delay : 450);
 }
@@ -2242,15 +2294,16 @@ function openDock() {
   // 先让面板开始滑入：有缓存内容就直接滑出（不阻塞动画），动画结束后再静默刷新；
   // 首次打开没有缓存时，等下一帧再构建 iframe，避免和首帧动画抢主线程。
   const hasItems = Object.keys(dockState.items).length > 0;
-  if (hasItems) {
-    later(() => {
-      if (dockState.open && settings.enabled) renderDock();
-    }, 280);
-  } else {
-    later(() => {
-      if (dockState.open && settings.enabled) renderDock();
-    }, 20);
-  }
+  const doRender = () => {
+    if (!dockState.open || !settings.enabled) return;
+    try {
+      renderDock();
+    } catch (e) {
+      console.warn('[ST-StatusDock] 渲染状态栏失败', e);
+    }
+  };
+  if (hasItems) later(doRender, 280);
+  else later(doRender, 20);
 }
 
 function closeDock() {
@@ -2746,13 +2799,11 @@ function dispose() {
     }
   } catch (e) {}
   loadSettings();
-  if (settingsFirstRun) {
+  if (settingsFirstRun || sourcesAutoV !== 2) {
     try {
       const sug = getCandidates().filter((c) => c.suggested).map((c) => c.name);
-      if (sug.length) {
-        settings.sources = sug;
-        saveSettings();
-      }
+      settings.sources = sug;
+      saveSettings();
     } catch (e) {}
   }
   // 不在角色卡内（主界面）时不挂载任何界面；进入角色卡后再按需挂载

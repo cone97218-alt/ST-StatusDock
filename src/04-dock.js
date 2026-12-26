@@ -16,7 +16,7 @@ const TAB_ICONS = {
 };
 
 const DOCK_CSS = `
-#st-status-dock-tab { position: fixed; left: 0; top: 50%; transform: translateY(-50%); z-index: 2147483200; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; width: 32px; padding: 11px 0 13px; box-sizing: border-box; border: 1px solid var(--sd-border, rgba(255,255,255,.28)); border-left: 0; border-radius: 0 12px 12px 0; background: var(--sd-bg, rgba(28,30,34,.92)); color: var(--sd-fg, #ececec); font-family: "Noto Serif SC","Songti SC",serif; cursor: grab; box-shadow: var(--sd-shadow, 2px 4px 16px rgba(0,0,0,.38)), inset 0 1px 0 var(--sd-inner, rgba(255,255,255,.16)); user-select: none; touch-action: none; -webkit-tap-highlight-color: transparent; opacity: 0; visibility: hidden; pointer-events: none; will-change: opacity; transition: opacity .18s ease, visibility .18s ease, filter .15s ease; }
+#st-status-dock-tab { position: fixed; left: 0; top: 50%; transform: translateY(-50%); z-index: 2147483255; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 7px; width: 32px; padding: 11px 0 13px; box-sizing: border-box; border: 1px solid var(--sd-border, rgba(255,255,255,.28)); border-left: 0; border-radius: 0 12px 12px 0; background: var(--sd-bg, rgba(28,30,34,.92)); color: var(--sd-fg, #ececec); font-family: "Noto Serif SC","Songti SC",serif; cursor: grab; box-shadow: var(--sd-shadow, 2px 4px 16px rgba(0,0,0,.38)), inset 0 1px 0 var(--sd-inner, rgba(255,255,255,.16)); user-select: none; touch-action: none; -webkit-tap-highlight-color: transparent; opacity: 0; visibility: hidden; pointer-events: none; will-change: opacity; transition: opacity .18s ease, visibility .18s ease, filter .15s ease; }
 #st-status-dock-tab.show { opacity: 1; visibility: visible; pointer-events: auto; }
 #st-status-dock-tab.dragging { cursor: grabbing; opacity: .92; }
 #st-status-dock-tab:hover { filter: brightness(1.07) saturate(1.05); }
@@ -202,6 +202,9 @@ function applyTabPosition() {
 function installTabDrag(tab) {
   let dragging = false;
   let startX = 0, startY = 0, origX = 0, origY = 0, moved = false;
+  let rafId = 0;
+  let lastPoint = null;
+  const TAP_SLOP = 12; // 点击容差：位移小于该值一律算点击（手指轻点时的抖动不触发拖动）
   const point = (e) => {
     if (e.touches && e.touches[0]) return { x: e.touches[0].clientX, y: e.touches[0].clientY };
     return { x: e.clientX, y: e.clientY };
@@ -212,6 +215,7 @@ function installTabDrag(tab) {
     const r = tab.getBoundingClientRect();
     dragging = true;
     moved = false;
+    lastPoint = null;
     startX = p.x;
     startY = p.y;
     origX = r.left;
@@ -224,15 +228,13 @@ function installTabDrag(tab) {
       e.preventDefault();
     } catch (err) {}
   };
-  let rafId = 0;
-  let lastPoint = null;
   const flushMove = () => {
     rafId = 0;
     if (!dragging || !lastPoint) return;
     const p = lastPoint;
     const dx = p.x - startX;
     const dy = p.y - startY;
-    if (!moved && Math.abs(dx) + Math.abs(dy) < 6) return;
+    if (!moved && Math.abs(dx) + Math.abs(dy) < TAP_SLOP) return;
     moved = true;
     const w = tab.offsetWidth || 32;
     const h = tab.offsetHeight || 96;
@@ -254,11 +256,11 @@ function installTabDrag(tab) {
         rafId = hostWin.setTimeout(flushMove, 16);
       }
     }
-    try {
-      e.preventDefault();
-    } catch (err) {}
+    if (moved) {
+      try { e.preventDefault(); } catch (err) {}
+    }
   };
-  const up = () => {
+  const finish = (allowOpen) => {
     if (!dragging) return;
     if (rafId) {
       try {
@@ -270,14 +272,15 @@ function installTabDrag(tab) {
     flushMove();
     dragging = false;
     tab.classList.remove('dragging');
+    if (!moved) {
+      if (allowOpen) openDock();
+      return;
+    }
+    // 真正拖动过：短时间屏蔽浏览器随后补发的 click，避免拖完又误触打开
     dockState.dragSuppressClick = true;
     later(() => {
       dockState.dragSuppressClick = false;
     }, 400);
-    if (!moved) {
-      openDock();
-      return;
-    }
     const pos = dockState.tabPos;
     if (pos) {
       const w = tab.offsetWidth || 32;
@@ -295,10 +298,10 @@ function installTabDrag(tab) {
   };
   tab.addEventListener('pointerdown', down);
   tab.addEventListener('pointermove', move);
-  tab.addEventListener('pointerup', up);
-  tab.addEventListener('pointercancel', up);
+  tab.addEventListener('pointerup', () => finish(true));
+  tab.addEventListener('pointercancel', () => finish(false));
   tab.addEventListener('pointerleave', (e) => {
-    if (dragging && e.buttons === 0) up();
+    if (dragging && e.buttons === 0) finish(true);
   });
 }
 
@@ -311,17 +314,13 @@ function ensureDockDom() {
     tab.title = '展开状态栏（可拖动到左/右边缘）';
     tab.innerHTML = '<span class="st-sd-tab-ico" data-icon=""></span><span class="st-sd-tab-label"></span>';
     tab.addEventListener('click', (e) => {
-      if (e.detail && e.detail !== 0) {
+      // 无论哪个分支都吞掉冒泡：避免被页面上的翻页 / 全局点击脚本当成普通点击
+      try {
         e.preventDefault();
         e.stopPropagation();
-        return;
-      }
-      if (dockState.dragSuppressClick) {
-        e.preventDefault();
-        e.stopPropagation();
-        return;
-      }
-      openDock();
+      } catch (err) {}
+      if (dockState.dragSuppressClick) return;
+      if (!dockState.open) openDock();
     });
     (hostDoc.body || hostDoc.documentElement).appendChild(tab);
     dockState.tab = tab;
@@ -547,9 +546,11 @@ function renderDock() {
   }
   const oldHint = stack.querySelector('.st-sd-empty-hint');
   if (oldHint) oldHint.remove();
-  const snapshot = buildSnapshot();
+  let snapshot = {};
+  try { snapshot = buildSnapshot(); } catch (e) { snapshot = {}; }
   selected.forEach((cand) => {
-    const html = renderSourceHtml(cand, snapshot);
+    let html = '';
+    try { html = renderSourceHtml(cand, snapshot); } catch (e) { html = ''; }
     let item = dockState.items[cand.name];
     if (!item) {
       const wrap = hostDoc.createElement('div');
@@ -578,8 +579,10 @@ function renderDock() {
     if (item.html === html && item.frame) return;
     const prevHint = item.wrap.querySelector('.st-sd-empty-hint');
     if (prevHint) prevHint.remove();
+    let doc = '';
+    try { doc = buildSourceDoc(html, snapshot); } catch (e) { doc = ''; }
+    if (!doc) return;
     item.html = html;
-    const doc = buildSourceDoc(html, snapshot);
     if (!item.frame) createFrame(item, doc, false);
     else createFrame(item, doc, true);
   });
@@ -592,7 +595,9 @@ function scheduleDockRefresh(delay) {
     dockState.refreshTimer = 0;
     if (!settings.enabled) return;
     updateHideCss();
-    if (dockState.open || Object.keys(dockState.items).length > 0) renderDock();
+    if (dockState.open || Object.keys(dockState.items).length > 0) {
+      try { renderDock(); } catch (e) { console.warn('[ST-StatusDock] 刷新状态栏失败', e); }
+    }
     if (panelEl && panelEl.classList.contains('show')) renderSourceList();
   }, typeof delay === 'number' ? delay : 450);
 }
@@ -616,15 +621,16 @@ function openDock() {
   // 先让面板开始滑入：有缓存内容就直接滑出（不阻塞动画），动画结束后再静默刷新；
   // 首次打开没有缓存时，等下一帧再构建 iframe，避免和首帧动画抢主线程。
   const hasItems = Object.keys(dockState.items).length > 0;
-  if (hasItems) {
-    later(() => {
-      if (dockState.open && settings.enabled) renderDock();
-    }, 280);
-  } else {
-    later(() => {
-      if (dockState.open && settings.enabled) renderDock();
-    }, 20);
-  }
+  const doRender = () => {
+    if (!dockState.open || !settings.enabled) return;
+    try {
+      renderDock();
+    } catch (e) {
+      console.warn('[ST-StatusDock] 渲染状态栏失败', e);
+    }
+  };
+  if (hasItems) later(doRender, 280);
+  else later(doRender, 20);
 }
 
 function closeDock() {

@@ -48,6 +48,7 @@ const FOLD_KEYS = ['sources', 'display', 'look'];
 let settings = Object.assign({}, DEFAULT_SETTINGS);
 
 let settingsFirstRun = false;
+let sourcesAutoV = 0; // 本地记录里「自动推荐」规则版本；旧版本（<2）曾把大段 HTML 正则全当状态栏，升级时重选一次
 function loadSettings() {
   let obj = null;
   try {
@@ -57,6 +58,7 @@ function loadSettings() {
   } catch (e) {
     obj = null;
   }
+  sourcesAutoV = obj && typeof obj.sourcesAutoV === 'number' ? obj.sourcesAutoV : 0;
   settings = Object.assign({}, DEFAULT_SETTINGS, obj && typeof obj === 'object' ? obj : {});
   BOOL_KEYS.forEach((k) => {
     settings[k] = settings[k] !== false;
@@ -102,6 +104,7 @@ function saveSettings() {
     out.sources = settings.sources.slice();
     out.tabLabels = Object.assign({}, settings.tabLabels || {});
     out.folds = Object.assign({}, settings.folds || {});
+    out.sourcesAutoV = 2;
     out.mode = settings.mode;
     out.size = settings.size;
     hostWin.localStorage.setItem(LS_KEY, JSON.stringify(out));

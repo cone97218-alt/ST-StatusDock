@@ -87,9 +87,10 @@ function analyzeRegex(r) {
 function suggestRegex(r) {
   const name = String(r.script_name || '');
   const rep = String(r.replace_string || '');
-  if (/状态|status|面板|栏|信息|属性|hud|dashboard|面板/i.test(name)) return true;
-  if (/StatusPlaceHolder|status[-_]?(bar|panel|impl)/i.test(rep)) return true;
-  if (rep.length > 900 && /<style[\s>]/i.test(rep) && /<(script|div|section|aside)[\s>]/i.test(rep)) return true;
+  // 只看名字 / 模板里是否明确像「状态栏」，不再把所有大段 HTML 模板（商店、地图、对话框…）都当成状态栏
+  if (/状态|status|属性面板|人物面板|角色面板|成长日志|hud|dashboard/i.test(name)) return true;
+  if (/StatusPlaceHolder|status[-_ ]?(bar|panel|hud|impl)|状态栏/i.test(rep)) return true;
+  if (/(?:id|class)\s*=\s*["'][^"']*(?:status[-_]?(?:bar|panel|hud)|statusbar|hud)[^"']*["']/i.test(rep)) return true;
   return false;
 }
 
@@ -101,7 +102,8 @@ function getCandidates() {
     const dest = r.destination;
     if (dest && dest.display === false) return;
     const rep = String(r.replace_string || '');
-    if (!rep || rep.length < 10) return;
+    if (!rep || rep.length < 40) return;
+    if (!/<[a-zA-Z][\w-]*[\s>\/]/.test(rep)) return;
     const info = analyzeRegex(r);
     info.enabled = r.enabled !== false;
     info.id = String(r.id || '');
@@ -257,20 +259,62 @@ async function syncSourceRegexes() {
 }
 
 /* ---- 对最新一楼跑状态栏正则 ---- */
+/* 展开替换模板里的 $1..$99 / $& / $$ / $` / $'（与酒馆正则替换语义一致） */
+function expandReplace(tpl, match) {
+  return String(tpl || '').replace(/\$(\$|&|`|'|\d{1,2})/g, (all, k) => {
+    if (k === '$') return '$';
+    if (k === '&') return match[0] != null ? match[0] : '';
+    if (k === '`') return String(match.input || '').slice(0, match.index);
+    if (k === "'") return String(match.input || '').slice(match.index + match[0].length);
+    const idx = parseInt(k, 10);
+    return idx >= 1 && idx < match.length && match[idx] != null ? match[idx] : '';
+  });
+}
+
+/* 有些状态栏模板外面包着 markdown 代码围栏（--- + ```html ... ```），进 iframe 前要剥掉，
+   否则围栏和分隔线会当成正文文字显示在状态栏上方 */
+function unwrapStatusHtml(html) {
+  let s = String(html || '').trim();
+  s = s.replace(/^(?:-{3,}\s*)+/, '').trim();
+  const open = s.match(/^```[a-zA-Z0-9_-]*[ \t]*\r?\n/);
+  if (open) {
+    const close = s.lastIndexOf('```');
+    if (close > open[0].length) {
+      const inner = s.slice(open[0].length, close).trim();
+      if (/<(?:!doctype|html|body|div|section|style|script|table|aside|main)\b/i.test(inner)) s = inner;
+    }
+  } else {
+    const m = s.match(/```[a-zA-Z0-9_-]*[ \t]*\r?\n([\s\S]*)```\s*$/);
+    if (m && /<(?:!doctype|html|body|div|section|style|script|table|aside|main)\b/i.test(m[1])) s = m[1].trim();
+  }
+  return s;
+}
+
 function renderSourceHtml(cand, snapshot) {
   const raw = String(snapshot.raw || '');
   const re = parseFindRegex(cand.find);
   let out = '';
   if (re) {
     try {
-      const replaced = raw.replace(re, cand.replace);
-      if (replaced !== raw) out = replaced;
+      const flags = re.flags.indexOf('g') >= 0 ? re.flags : re.flags + 'g';
+      const gre = new RegExp(re.source, flags);
+      const parts = [];
+      let m;
+      let guard = 0;
+      while ((m = gre.exec(raw)) && guard++ < 30) {
+        if (m[0] === '') { gre.lastIndex++; continue; }
+        // 只取「这一处命中被替换成的 HTML」，不保留命中之外的正文
+        parts.push(expandReplace(cand.replace, m));
+      }
+      if (parts.length) out = parts.join('\n');
     } catch (e) {}
   }
   if (!out) {
     // 本楼没匹配到占位符：若模板不依赖捕获组，直接按原模板渲染（纯变量驱动的状态栏）
     if (!/\$[1-9]/.test(cand.replace)) out = cand.replace;
   }
+  if (!out) return '';
+  out = unwrapStatusHtml(out);
   if (!out) return '';
   out = applyMacros(out);
   return out;
