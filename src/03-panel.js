@@ -104,7 +104,7 @@ function syncPanel() {
     btn.classList.toggle('on', settings[opt] === val);
   });
   const labelInp = panelEl.querySelector('#st-sd-tab-label');
-  if (labelInp && hostDoc.activeElement !== labelInp) labelInp.value = settings.tabLabel || '';
+  if (labelInp && hostDoc.activeElement !== labelInp) labelInp.value = currentTabLabel();
   const widthInp = panelEl.querySelector('#st-sd-panel-width');
   const widthVal = panelEl.querySelector('#st-sd-panel-width-val');
   if (widthVal) widthVal.textContent = settings.panelWidth + 'px';
@@ -158,7 +158,7 @@ function ensurePanel() {
         '<div class="st-sd-block">' +
           '<div class="st-sd-label">侧边标签外观</div>' +
           '<div style="display:flex;gap:10px">' +
-            '<div style="flex:1 1 50%;min-width:0"><div class="st-sd-hint" style="margin:0 0 4px">标签文字</div><input type="text" id="st-sd-tab-label" maxlength="10" placeholder="状态栏"></div>' +
+            '<div style="flex:1 1 50%;min-width:0"><div class="st-sd-hint" style="margin:0 0 4px">标签文字（按当前角色卡单独保存）</div><input type="text" id="st-sd-tab-label" maxlength="10" placeholder="状态栏"></div>' +
             '<div style="flex:1 1 50%;min-width:0"><div class="st-sd-hint" style="margin:0 0 4px">标签图标</div><select id="st-sd-tab-icon" class="st-sd-select">' +
               '<option value="panel">面板 ▤</option>' +
               '<option value="star">星芒 ✦</option>' +
@@ -180,6 +180,7 @@ function ensurePanel() {
             '<option value="mona">蒙娜丽莎 · 晕涂</option>' +
             '<option value="wave">神奈川冲浪 · 浮世绘</option>' +
           '</select>' +
+          '<div class="st-sd-hint" style="margin-top:4px">标签文字按角色卡分别记住：给某张卡改名后，切到别的卡自动用它自己的名字，切回来再恢复。</div>' +
         '</div>' +
       '</div>' +
       '<div class="st-sd-foot">' +
@@ -253,8 +254,7 @@ function ensurePanel() {
       return;
     }
     if (t.id === 'st-sd-tab-label') {
-      settings.tabLabel = String(t.value || '').slice(0, 10) || '状态栏';
-      saveSettings();
+      setCurrentTabLabel(t.value);
       applyAll();
       return;
     }

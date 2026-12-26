@@ -6,6 +6,7 @@ const DEFAULT_SETTINGS = {
   size: 'window',       // window | fullscreen
   panelWidth: '400',
   tabLabel: '状态栏',
+  tabLabels: {},
   tabIcon: 'panel',     // panel | star | diamond | menu | spark
   theme: 'auto',        // auto | dark | parchment | teal
   hideInChat: true,
@@ -32,6 +33,13 @@ function loadSettings() {
     settings[k] = typeof settings[k] === 'string' ? settings[k] : String(DEFAULT_SETTINGS[k] || '');
   });
   settings.sources = Array.isArray(settings.sources) ? settings.sources.map(String) : [];
+  if (!settings.tabLabels || typeof settings.tabLabels !== 'object' || Array.isArray(settings.tabLabels)) settings.tabLabels = {};
+  const cleanLabels = {};
+  Object.keys(settings.tabLabels).forEach((k) => {
+    const v = settings.tabLabels[k];
+    if (typeof v === 'string' && v.trim()) cleanLabels[String(k)] = v.trim().slice(0, 10);
+  });
+  settings.tabLabels = cleanLabels;
   if (settings.mode !== 'sidebar' && settings.mode !== 'command') settings.mode = 'sidebar';
   if (settings.size !== 'window' && settings.size !== 'fullscreen') settings.size = 'window';
   if (['panel', 'star', 'diamond', 'menu', 'spark'].indexOf(settings.tabIcon) < 0) settings.tabIcon = 'panel';
@@ -51,6 +59,7 @@ function saveSettings() {
       out[k] = settings[k];
     });
     out.sources = settings.sources.slice();
+    out.tabLabels = Object.assign({}, settings.tabLabels || {});
     out.mode = settings.mode;
     out.size = settings.size;
     hostWin.localStorage.setItem(LS_KEY, JSON.stringify(out));
