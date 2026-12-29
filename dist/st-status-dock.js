@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.26 | 通用状态栏侧边栏 | built 2026-12-29T21:25:04.294Z */
+/*! ST-StatusDock v0.10.27 | 通用状态栏侧边栏 | built 2026-12-29T21:35:06.742Z */
 (function () {
 'use strict';
-const VERSION = "0.10.26";
+const VERSION = "0.10.27";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -499,7 +499,7 @@ function chatLen(){var S=live();return Number(S.chatLen||0)||msgs().length;}
 function byId(id){var a=msgs();for(var i=0;i<a.length;i++){if(a[i].message_id===id)return a[i];}return null;}
 function normId(v){var S=live();if(v===undefined||v===null||v===""||v==="latest")return S.latestId;var n=Number(v);if(!isFinite(n))return S.latestId;if(n<0)n=chatLen()+n;return n;}
 function msgVars(id){var S=live();if(id===S.currentId)return S.latest||{};var m=byId(id);return (m&&m.data)||{};}
-window.getVariables=function(opt){var S=live();opt=opt||{};var t=opt.type||"chat";
+window.getVariables=function(opt){var r=hostCall('getVariables',arguments);if(r.ok&&r.v&&typeof r.v==='object')return r.v;var S=live();opt=opt||{};var t=opt.type||"chat";
 if(t==="message")return msgVars(normId(opt.message_id));
 if(t==="chat")return S.chat||{};
 if(t==="global")return (S.globals&&S.globals.global)||{};
@@ -513,7 +513,7 @@ window.eventOn=function(t,l){var r=hostCall('eventOn',arguments);if(r.ok){if(r.v
 window.eventOnce=function(t,l){var r=hostCall('eventOnce',arguments);if(r.ok){if(r.v&&typeof r.v.stop==='function')evStops.push(r.v);return r.v||{stop:function(){}};}return {stop:function(){}};};
 window.eventRemoveListener=function(t,l){var r=hostCall('eventRemoveListener',arguments);return r.ok?r.v:undefined;};
 window.eventEmit=function(){var r=hostCall('eventEmit',arguments);if(r.ok)return r.v;return Promise.resolve();};
-window.getChatMessages=function(arg,opt){var S=live();opt=opt||{};
+window.getChatMessages=function(arg,opt){var hr=hostCall('getChatMessages',arguments);if(hr.ok)return hr.v;var S=live();opt=opt||{};
 var a=msgs(),total=chatLen();
 var role=opt.role||"all",hide=opt.hide_state||"all",inc=!!opt.include_swipes;
 var raw=(arg===undefined||arg===null)?"":String(arg).replace(/\\{\\{lastMessageId\\}\\}/gi,String(S.lastId)).replace(/\\{\\{currentMessageId\\}\\}/gi,String(S.currentId)).trim();
@@ -2311,8 +2311,15 @@ const DOCK_CSS = `
 #st-status-dock-pane.st-sd-right .st-sd-close svg { transform: scaleX(-1); }
 #st-status-dock-pane .st-sd-close:hover { opacity: 1; transform: scale(1.08); }
 #st-status-dock-pane .st-sd-close:active { transform: scale(.92); }
-#st-status-dock-pane .st-sd-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 12px 8px 6px 14px; margin-right: 44px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -ms-overflow-style: none; box-sizing: border-box; }
-#st-status-dock-pane.st-sd-right .st-sd-tabs { padding: 12px 14px 6px 8px; margin-right: 0; margin-left: 44px; }
+#st-status-dock-pane .st-sd-refresh { position: absolute; top: 8px; right: 44px; z-index: 12; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--sd-close-fg, var(--sd-fg, #f4ebd6)); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; box-shadow: none; opacity: .72; transition: transform .16s ease, opacity .16s ease; -webkit-tap-highlight-color: transparent; }
+#st-status-dock-pane .st-sd-refresh svg { width: 17px; height: 17px; display: block; filter: drop-shadow(0 1px 2px rgba(0,0,0,.4)); }
+#st-status-dock-pane.st-sd-right .st-sd-refresh { right: auto; left: 44px; }
+#st-status-dock-pane .st-sd-refresh:hover { opacity: 1; transform: scale(1.08); }
+#st-status-dock-pane .st-sd-refresh:active { transform: scale(.92); }
+#st-status-dock-pane .st-sd-refresh.spin svg { animation: st-sd-spin .55s linear; }
+@keyframes st-sd-spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
+#st-status-dock-pane .st-sd-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 12px 8px 6px 14px; margin-right: 78px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -ms-overflow-style: none; box-sizing: border-box; }
+#st-status-dock-pane.st-sd-right .st-sd-tabs { padding: 12px 14px 6px 8px; margin-right: 0; margin-left: 78px; }
 #st-status-dock-pane .st-sd-tabs::-webkit-scrollbar { display: none; }
 #st-status-dock-pane .st-sd-tabs.st-sd-tabs-off { display: none; }
 #st-status-dock-pane .st-sd-tab { flex: 0 0 auto; max-width: 190px; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px 5px 11px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--sd-fg, #ececec); font: 600 12.5px/1.35 "Noto Serif SC","Songti SC",serif; letter-spacing: .3px; white-space: nowrap; cursor: pointer; opacity: .68; transition: opacity .16s ease, background-color .16s ease, border-color .16s ease, color .16s ease, transform .12s ease; -webkit-tap-highlight-color: transparent; }
@@ -2355,6 +2362,7 @@ const dockState = {
   hasSources: null,
   softTimer: 0,
   fallbackFloor: null,
+  forceRebuild: false,
   displayedFloorId: null,
   varSig: '',
   varTimer: 0,
@@ -2618,8 +2626,18 @@ function ensureDockDom() {
   if (!dockState.pane) {
     const pane = hostDoc.createElement('div');
     pane.id = 'st-status-dock-pane';
-    pane.innerHTML = '<div class="st-sd-tabs st-sd-tabs-off" role="tablist"></div><div class="st-sd-stack"></div><button type="button" class="st-sd-close" title="收起状态栏（Esc）" aria-label="收起状态栏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></button>';
+    pane.innerHTML = '<div class="st-sd-tabs st-sd-tabs-off" role="tablist"></div><div class="st-sd-stack"></div><button type="button" class="st-sd-refresh" title="重新读取变量并刷新状态栏" aria-label="刷新状态栏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4.5V11h-6.2"/></svg></button><button type="button" class="st-sd-close" title="收起状态栏（Esc）" aria-label="收起状态栏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></button>';
     pane.querySelector('.st-sd-close').addEventListener('click', () => closeDock());
+    const refreshBtn = pane.querySelector('.st-sd-refresh');
+    if (refreshBtn) refreshBtn.addEventListener('click', () => {
+      try {
+        refreshBtn.classList.remove('spin');
+        void refreshBtn.offsetWidth;
+        refreshBtn.classList.add('spin');
+        later(() => { try { refreshBtn.classList.remove('spin'); } catch (e) {} }, 600);
+      } catch (e) {}
+      refreshDockManual();
+    });
     (hostDoc.body || hostDoc.documentElement).appendChild(pane);
     dockState.pane = pane;
     dockState.tabsEl = pane.querySelector('.st-sd-tabs');
@@ -2948,7 +2966,14 @@ function computeVarSig(snapshot) {
       slim = {};
       for (const k in v) { if (k === 'schema' || k === 'initialized_lorebooks') continue; slim[k] = v[k]; }
     }
-    return hashKey(JSON.stringify([slim, snapshot && snapshot.chat, snapshot && snapshot.globals]));
+    let chatVars = snapshot && snapshot.chat;
+    // 直接读实时聊天变量：手动改聊天变量里的 stat_data 也要能被发现（快照里的 chat 做过 MVU 镜像剥离）
+    try {
+      const ctx = getCtx();
+      const mv = ctx && ctx.chatMetadata && ctx.chatMetadata.variables;
+      if (mv && typeof mv === 'object') chatVars = mv;
+    } catch (e) {}
+    return hashKey(JSON.stringify([slim, chatVars, snapshot && snapshot.globals]));
   } catch (e) { return ''; }
 }
 
@@ -2970,11 +2995,21 @@ function startVarWatch() {
         if (!dockState.varSig) { dockState.varSig = sig; return; }
         if (sig !== dockState.varSig) {
           dockState.varSig = sig;
+          dockState.forceRebuild = true;
           scheduleDockRefresh(0);
         }
       } catch (e) {}
     }, 700);
   } catch (e) { dockState.varTimer = 0; }
+}
+
+/* 手动刷新：强制重建当前标签页 iframe，重新按最新变量渲染（变量改错了手动修正后点一下即可） */
+function refreshDockManual() {
+  try {
+    dockState.forceRebuild = true;
+    dockState.varSig = '';
+    scheduleDockRefresh(0);
+  } catch (e) {}
 }
 
 function stopVarWatch() {
@@ -3075,6 +3110,8 @@ function renderDock() {
 
 function renderDockCore() {
   ensureDockDom();
+  const forceRebuild = !!dockState.forceRebuild;
+  dockState.forceRebuild = false;
   const stack = dockState.stack;
   if (!stack) return;
   dockState.dirty = false;
@@ -3207,13 +3244,15 @@ function renderDockCore() {
     const info = cand.__sdLast && cand.__sdLast.html === html ? cand.__sdLast : null;
     const dynamic = info ? info.dynamic : isDynamicHtml(html);
     const sig = (dynamic ? snapSig : 'static:' + hashKey(html)) + '|' + flagsKey;
-    if (item.html === html && item.frame && item.sig === sig) {
+    if (!forceRebuild && item.html === html && item.frame && item.sig === sig) {
       try { if (item.frame.contentWindow) item.frame.contentWindow.__sdState = snapshot; } catch (e) {}
       schedulePrewarm(item, cand, snapshot, dockFlags, flagsKey);
       return;
     }
+    // 手动刷新 / 变量变更强制重建时，丢掉可能已过期的预热帧
+    if (forceRebuild) dropWarm(item);
     // 相邻 swipe 已经后台预热好了：直接换上去，零加载
-    if (item.warm && item.warm.sig === sig && item.warm.html === html) {
+    if (!forceRebuild && item.warm && item.warm.sig === sig && item.warm.html === html) {
       item.html = html;
       item.sig = sig;
       if (adoptWarm(item)) {

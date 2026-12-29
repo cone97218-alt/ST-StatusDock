@@ -16,6 +16,7 @@
   - 内联 HTML 状态栏（`div + style`）：保留原正则，自动解析根元素选择器并在正文里 CSS `display:none` 隐藏（直接移出文档流、不占位不重排），同时把只剩状态栏的空壳 `<p>` / `<pre>` 包裹块一起收掉；
   - 整页 HTML 状态栏（`<!DOCTYPE>/<html>`，酒馆助手会渲染成 iframe）或拿不到根选择器：停用原正则，并自动加一条「隐藏占位符」正则（`findRegex` → 空），正文里不留占位；关闭/取消勾选时还原。
 - **多状态栏标签页**：同时勾选多个来源时，面板顶部变成一排简洁的胶囊标签页（当前项用主题强调色淡染 + 小圆点，可横向滑动、不带粗重分割条），点标签切换；当前 swipe 里没有命中占位符的来源直接不显示——不出提示、不占位、标签页里也不出现（只有一个来源有内容时不显示标签栏）。
+- **手动刷新按钮**：面板右上角（收起箭头左侧）有刷新按钮，点一下强制重建当前标签页 iframe、重新读取最新变量（手动修正 MVU 变量后、或外部脚本改了变量没发事件时用）；iframe 内的 `getVariables / getChatMessages` 优先直通宿主真实 API（和酒馆聊天里的状态栏读到的完全一致，支持任意楼层变量与聊天变量手动修改），快照只作兜底。
 - **变量状态栏可交互**：iframe 内对变量的修改会经桥接写回酒馆（`replaceVariables / updateVariablesWith / insertOrAssignVariables / deleteVariable / Mvu.replaceMvuData / Mvu.parseMessage / setChatMessages / triggerSlash`）；写回后**同步**把最新状态推给当前 iframe（不重建、不闪、不重排），状态栏自己的事件回调里读 `getVariables` 立刻就是新值；面板打开期间每 700ms 轻量比对一次「当前显示楼层」的变量签名，别的脚本/游戏直接写变量却没发任何事件时也会自动刷新。
 - **事件桥接与酒馆一致**：面板 iframe 里的 `eventOn / eventOnce / eventRemoveListener / eventEmit / eventMakeLast / eventMakeFirst` 直通酒馆助手事件总线，并提供 `tavern_events` / `iframe_events` 常量表（卡片脚本用它们监听消息事件/自定义事件后能正常自我刷新）；重建/销毁 iframe 时自动 `stop()` 旧监听，监听器不会越积越多。
 - **调出方式**：侧边栏（屏幕边缘可拖拽小标签，松手吸附左/右边缘，可拖到任意纵向位置，位置记忆）/ 斜杠命令（输入框发 `/状态栏`）。标签点击带 12px 抖动容差：轻点时的轻微位移仍算点击、不会误触发拖动；即使 pointer 事件被其他脚本拦截，click 也能正常打开；真正拖动后才屏蔽随后的误触 click。 关闭方式：面板右上角圆形收起按钮（无底色，只留主题色箭头，左右停靠自动翻转）、**点面板外空白处**（侧边栏模式遮罩透明、不压暗聊天）、`Esc`、斜杠命令再次输入切换。标签的 pointer 事件会 `stopPropagation`，尽量不与翻页类插件冲突。
