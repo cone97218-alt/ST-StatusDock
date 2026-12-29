@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.25 | 通用状态栏侧边栏 | built 2026-12-29T21:03:36.152Z */
+/*! ST-StatusDock v0.10.26 | 通用状态栏侧边栏 | built 2026-12-29T21:25:04.294Z */
 (function () {
 'use strict';
-const VERSION = "0.10.25";
+const VERSION = "0.10.26";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -3446,6 +3446,8 @@ function initDock() {
   hookTavernEvent('MESSAGE_SWIPED', refreshFast);
   hookTavernEvent('MESSAGE_DELETED', refreshFast);
   hookTavernEvent('mag_variable_update_ended', refreshSoft);
+  // 生成彻底结束（此时卡片自带的变量引擎通常已写完变量）再补一次刷新，避免比引擎的异步同步早一步
+  hookTavernEvent('generation_ended', refreshSoft);
 }
 
 function applyDockSetting() {

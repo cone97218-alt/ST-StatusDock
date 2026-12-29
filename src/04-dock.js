@@ -1203,6 +1203,8 @@ function initDock() {
   hookTavernEvent('MESSAGE_SWIPED', refreshFast);
   hookTavernEvent('MESSAGE_DELETED', refreshFast);
   hookTavernEvent('mag_variable_update_ended', refreshSoft);
+  // 生成彻底结束（此时卡片自带的变量引擎通常已写完变量）再补一次刷新，避免比引擎的异步同步早一步
+  hookTavernEvent('generation_ended', refreshSoft);
 }
 
 function applyDockSetting() {
