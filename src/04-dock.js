@@ -104,7 +104,7 @@ const dockState = {
   stack: null,
   tabsEl: null,
   active: '',
-  snapJson: '',
+  liveState: null,
   dirty: true,
   tabPos: null,
   lastDockSide: 'left',
@@ -641,6 +641,10 @@ function syncTabs(visibleNames) {
   });
 }
 
+function isDynamicHtml(html) {
+  return /<script|onclick|onchange|oninput|addEventListener|getVariables|getAllVariables|getChatMessages|Mvu\.|stat_data/i.test(String(html || ''));
+}
+
 function renderDock() {
   ensureDockDom();
   const stack = dockState.stack;
@@ -670,18 +674,17 @@ function renderDock() {
   if (oldHint) oldHint.remove();
 
   let snapshot = {};
-  let snapJson = '';
   try {
     snapshot = buildSnapshot();
-    snapJson = JSON.stringify(snapshot);
   } catch (e) {
     snapshot = {};
-    snapJson = '';
   }
-  dockState.snapJson = snapJson;
-  // 状态栏模板通常是静态 HTML + 脚本运行时读变量：切 swipe / 变量更新时 HTML 不变但快照变了，
-  // 必须按快照签名判断是否重建 iframe，否则会一直显示上一次（甚至其他 swipe）的状态
-  const snapSig = hashKey(snapJson || '');
+  dockState.liveState = snapshot;
+  // 状态签名只哈希真正影响渲染的东西（当前楼层 / swipe / 正文 / 变量），不序列化整份消息列表
+  let snapSig = '';
+  try {
+    snapSig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.raw, snapshot.latest, snapshot.chat, snapshot.globals]));
+  } catch (e) { snapSig = ''; }
 
   // 先算出所有来源的 HTML：当前 swipe 没有命中占位符的来源直接不显示（不出提示、不占位）
   const visible = [];
@@ -716,18 +719,18 @@ function renderDock() {
     }
     const isActive = cand.name === dockState.active;
     item.wrap.classList.toggle('st-sd-item-off', !isActive);
-    // 非当前标签页：只保留旧的（隐藏）iframe，不重建；切回来时再按最新快照渲染
     if (!isActive) return;
-    if (item.html === html && item.frame && item.sig === snapSig) return;
-    let doc = '';
-    try {
-      doc = buildSourceDoc(html, snapshot, snapJson);
-    } catch (e) {
-      doc = '';
+    // 纯静态 HTML（没有脚本、不读变量）：只要 HTML 没变就不重建 iframe，变量更新零开销
+    const dynamic = isDynamicHtml(html);
+    const sig = dynamic ? snapSig : 'static:' + hashKey(html);
+    if (item.html === html && item.frame && item.sig === sig) {
+      try { if (item.frame.contentWindow) item.frame.contentWindow.__sdState = snapshot; } catch (e) {}
+      return;
     }
+    const doc = buildSourceDoc(html);
     if (!doc) return;
     item.html = html;
-    item.sig = snapSig;
+    item.sig = sig;
     if (!item.frame) createFrame(item, doc, false);
     else createFrame(item, doc, true);
   });

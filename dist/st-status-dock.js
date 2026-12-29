@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.2 | 通用状态栏侧边栏 | built 2026-12-29T17:16:10.116Z */
+/*! ST-StatusDock v0.10.3 | 通用状态栏侧边栏 | built 2026-12-29T17:37:36.010Z */
 (function () {
 'use strict';
-const VERSION = "0.10.2";
+const VERSION = "0.10.3";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -194,14 +194,12 @@ function overlayMvuKeys(base, latest) {
   return out;
 }
 
-function getCharMessagesSnapshot(currentId) {
+function getCharMessagesSnapshot(currentId, latest) {
   const out = [];
-  let base = 0;
   try {
     const ctx = getCtx();
     const chat = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
     const start = Math.max(0, chat.length - 40);
-    base = start;
     for (let i = start; i < chat.length; i++) {
       const m = chat[i] || {};
       const sid = Number(m.swipe_id || 0);
@@ -210,13 +208,12 @@ function getCharMessagesSnapshot(currentId) {
         role: m.is_user ? 'user' : (m.is_system ? 'system' : 'assistant'),
         name: String(m.name || ''),
         is_hidden: !!m.is_system,
-        // m.mes 是酒馆当前显示的这条 swipe 的正文（切 swipe 时酒馆会同步写回 mes）
         message: String(m.mes != null ? m.mes : (m.message != null ? m.message : '')),
         swipe_id: sid,
+        data: {},
       };
       if (i === currentId) {
-        // 当前楼层：带上全部 swipe 的正文与每个 swipe 各自的变量（getChatMessages(..., {include_swipes:true}) 要用）
-        const sw = Array.isArray(m.swipes) && m.swipes.length ? m.swipes.map((s) => String(s == null ? '' : s)) : [item.message];
+        const sw = Array.isArray(m.swipes) && m.swipes.length ? m.swipes.map((x) => String(x == null ? '' : x)) : [item.message];
         let sd;
         if (Array.isArray(m.variables)) sd = m.variables.map((v) => (v && typeof v === 'object' ? v : {}));
         else if (m.variables && typeof m.variables === 'object') sd = [m.variables];
@@ -224,43 +221,49 @@ function getCharMessagesSnapshot(currentId) {
         for (let k = 0; k < sw.length; k++) if (!sd[k]) sd[k] = {};
         item.swipes = sw;
         item.swipes_data = sd;
-        item.data = sd[sid] || {};
+        item.data = latest && hasVars(latest) ? latest : (sd[sid] || {});
+        if (latest && hasVars(latest)) sd[sid] = latest;
       } else if (i >= chat.length - SNAP_VAR_FLOORS) {
-        try { item.data = getVariables({ type: 'message', message_id: i }) || {}; } catch (e) { item.data = {}; }
-      } else {
-        item.data = {};
+        const v = Array.isArray(m.variables) ? m.variables[sid] : (m.variables && typeof m.variables === 'object' ? m.variables : null);
+        item.data = v && typeof v === 'object' ? v : {};
       }
       out.push(item);
     }
   } catch (e) {}
-  return { messages: out, base: base };
+  return out;
 }
 
+/* 零拷贝快照：直接读酒馆 ctx.chat / ctx.chatMetadata 里的对象引用，不再逐项调 klona 克隆的 API */
 function buildSnapshot() {
-  const ctx = getCtx();
-  const chatArr = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
+  const ctx = getCtx() || {};
+  const chatArr = Array.isArray(ctx.chat) ? ctx.chat : [];
   const id = lastAiMessageId();
-  const addr = { type: 'message', message_id: id };
   const curMsg = id >= 0 && chatArr[id] ? chatArr[id] : null;
   const swipeId = Number((curMsg && curMsg.swipe_id) || 0);
   const usesMsgVars = chatUsesMessageVars(chatArr);
 
-  /* 只认「当前楼层当前 swipe」的消息变量：酒馆助手的消息变量就是 variables[swipe_id]，切 swipe 后天然是这一条的；
-     只有卡根本不用消息楼层变量（旧式卡把变量放在聊天/全局变量里）时，才允许退回全局合并变量，
-     否则当前 swipe 还没有变量时会把别的 swipe 残留的 stat_data 当成当前状态显示出来 */
   let latest = {};
-  try {
-    if (typeof Mvu !== 'undefined' && Mvu && typeof Mvu.getMvuData === 'function') {
-      const mv = Mvu.getMvuData(addr);
-      if (hasVars(mv)) latest = mv;
-    }
-  } catch (e) {}
+  if (curMsg) {
+    let mv = null;
+    if (Array.isArray(curMsg.variables)) mv = curMsg.variables[swipeId];
+    else if (curMsg.variables && typeof curMsg.variables === 'object') mv = curMsg.variables;
+    if (mv && typeof mv === 'object' && hasVars(mv)) latest = mv;
+  }
   if (!hasVars(latest)) {
     try {
-      const v = getVariables(addr);
+      if (typeof Mvu !== 'undefined' && Mvu && typeof Mvu.getMvuData === 'function') {
+        const m = Mvu.getMvuData({ type: 'message', message_id: id });
+        if (hasVars(m)) latest = m;
+      }
+    } catch (e) {}
+  }
+  if (!hasVars(latest)) {
+    try {
+      const v = getVariables({ type: 'message', message_id: id });
       if (hasVars(v)) latest = v;
     } catch (e) {}
   }
+  // 只有完全不用消息楼层变量的旧式卡才回退到聊天/全局变量
   if (!hasVars(latest) && !usesMsgVars) {
     try {
       const g = getAllVariables();
@@ -268,36 +271,36 @@ function buildSnapshot() {
     } catch (e) {}
   }
 
-  let all = null;
-  try { all = getAllVariables(); } catch (e) {}
-  all = all && typeof all === 'object' ? all : {};
-  if (usesMsgVars) {
-    // 对齐酒馆助手消息 iframe 里 getAllVariables() 的合并顺序：消息变量最后合并、覆盖聊天变量里的同名键
-    all = Object.assign(stripMvuMirror(all), latest);
-  } else if (hasVars(latest)) {
-    all = Object.assign({}, all, latest);
-  }
-
-  let chatVars = null;
-  try { chatVars = getVariables({ type: 'chat' }); } catch (e) {}
-  chatVars = chatVars && typeof chatVars === 'object' ? chatVars : {};
-  // 聊天变量里 MVU 镜像的 stat_data 等是「上一次被更新的 swipe」留下的，统一换成当前 swipe 的值
-  if (usesMsgVars) chatVars = overlayMvuKeys(stripMvuMirror(chatVars), latest);
-
   const globals = { global: {}, character: {}, script: {} };
-  try { globals.global = getVariables({ type: 'global' }) || {}; } catch (e) {}
-  try { globals.character = getVariables({ type: 'character' }) || {}; } catch (e) {}
+  try {
+    const gv = hostWin.extension_settings && hostWin.extension_settings.variables && hostWin.extension_settings.variables.global;
+    globals.global = gv && typeof gv === 'object' ? gv : (getVariables({ type: 'global' }) || {});
+  } catch (e) { try { globals.global = getVariables({ type: 'global' }) || {}; } catch (e2) {} }
+  try {
+    const ch = ctx.characters && ctx.characters[ctx.characterId];
+    const th = ch && ch.extensions && ch.extensions.tavern_helper && ch.extensions.tavern_helper.variables;
+    globals.character = th && typeof th === 'object' ? th : (getVariables({ type: 'character' }) || {});
+  } catch (e) { try { globals.character = getVariables({ type: 'character' }) || {}; } catch (e2) {} }
   try { globals.script = getVariables({ type: 'script' }) || {}; } catch (e) {}
 
-  const ms = getCharMessagesSnapshot(id);
-  let raw = '';
-  let cur = null;
-  try { cur = ms.messages.find((m) => m.message_id === id) || null; } catch (e) {}
-  if (cur) {
-    raw = cur.message;
-    cur.data = latest;
-    if (Array.isArray(cur.swipes_data)) cur.swipes_data[swipeId] = latest;
+  const metaVars = ctx.chatMetadata && ctx.chatMetadata.variables && typeof ctx.chatMetadata.variables === 'object' ? ctx.chatMetadata.variables : null;
+  let chatVars = metaVars;
+  if (!chatVars) {
+    try { chatVars = getVariables({ type: 'chat' }) || {}; } catch (e) { chatVars = {}; }
   }
+  if (usesMsgVars) chatVars = overlayMvuKeys(stripMvuMirror(chatVars), latest);
+
+  let all;
+  if (usesMsgVars) {
+    all = Object.assign({}, globals.global, globals.character, globals.script, stripMvuMirror(chatVars), latest);
+  } else {
+    all = Object.assign({}, globals.global, globals.character, globals.script, chatVars);
+    if (hasVars(latest)) Object.assign(all, latest);
+  }
+
+  const messages = getCharMessagesSnapshot(id, latest);
+  let raw = '';
+  if (curMsg) raw = String(curMsg.mes != null ? curMsg.mes : '');
   if (!raw) {
     try {
       const got = getChatMessages(id) || [];
@@ -306,9 +309,7 @@ function buildSnapshot() {
   }
   let swipes = [];
   try {
-    if (curMsg && Array.isArray(curMsg.swipes) && curMsg.swipes.length) {
-      swipes = curMsg.swipes.map((s) => String(s == null ? '' : s));
-    }
+    if (curMsg && Array.isArray(curMsg.swipes) && curMsg.swipes.length) swipes = curMsg.swipes.map((x) => String(x == null ? '' : x));
   } catch (e) { swipes = []; }
   if (!swipes.length && raw) swipes = [raw];
 
@@ -330,10 +331,10 @@ function buildSnapshot() {
     all: all || {},
     chat: chatVars || {},
     globals: globals,
-    messages: ms.messages,
+    messages: messages,
     raw: raw,
-    charName: (() => { try { const c = getCtx(); return String((c && c.name1) || ''); } catch (e) { return ''; } })(),
-    userName: (() => { try { const c = getCtx(); return String((c && c.name2) || ''); } catch (e) { return ''; } })(),
+    charName: String(ctx.name1 || ''),
+    userName: String(ctx.name2 || ''),
   };
 }
 
@@ -352,6 +353,7 @@ function hostGlobal(name) {
 }
 function callHostApi(name, args) {
   const a = Array.prototype.slice.call(args || []);
+  if (name === '__sdState') return dockState.liveState || {};
   if (name === '__stContext') {
     try { return hostWin.SillyTavern.getContext(); } catch (e) { return null; }
   }
@@ -374,6 +376,7 @@ function bindFrameApi(frame) {
     const w = frame.contentWindow;
     if (!w) return;
     w.__sdCall = callHostApi;
+    w.__sdState = dockState.liveState || null;
     try { if (hostWin.jQuery) { w.jQuery = hostWin.jQuery; w.$ = hostWin.jQuery; } } catch (e) {}
     try { if (hostWin._) w._ = hostWin._; } catch (e) {}
     try { if (!w._) { const lo = hostGlobal('_'); if (lo) w._ = lo; } } catch (e) {}
@@ -381,40 +384,40 @@ function bindFrameApi(frame) {
 }
 
 /* ---- iframe 内桥接 shim ---- */
-function buildBridgeShim(snapshot, snapJson) {
-  const S = (snapJson || JSON.stringify(snapshot)).replace(/</g, '\\u003c');
+function buildBridgeShim() {
   const shim = `(function(){
-var S=${S};
+var EMPTY={messages:[],latest:{},all:{},chat:{},globals:{global:{},character:{},script:{}},currentId:0,lastId:0,latestId:0,chatLen:0,swipeId:0,swipes:[]};
+function live(){var s=window.__sdState;return (s&&typeof s==='object')?s:EMPTY;}
 var pending={},seq=0;
 window.addEventListener("message",function(ev){var d=ev.data;if(!d||d.__stStatusDock!=="result")return;var p=pending[d.id];if(!p)return;delete pending[d.id];if(d.ok)p.resolve(d.result);else p.reject(new Error(d.error||"call failed"));});
 function call(method,args){return new Promise(function(resolve,reject){var id="c"+(++seq);pending[id]={resolve:resolve,reject:reject};try{window.parent.postMessage({__stStatusDock:"call",id:id,method:method,args:args},"*");}catch(e){delete pending[id];reject(e);}});}
-window.__stStatusDockSetSnapshot=function(n){S=n||{};};
+window.__stStatusDockSetSnapshot=function(n){window.__sdState=n||EMPTY;};
 var SD_API=${JSON.stringify(SD_API_NAMES)};
 for(var ai=0;ai<SD_API.length;ai++){(function(n){if(typeof window[n]==='function')return;window[n]=function(){if(typeof window.__sdCall!=='function')throw new Error('bridge not ready: '+n);return window.__sdCall(n,arguments);};})(SD_API[ai]);}
 function hostCall(n,args){if(typeof window.__sdCall!=='function')return {ok:false};try{return {ok:true,v:window.__sdCall(n,args)};}catch(e){return {ok:false,e:e};}}
 var evStops=[];
 function stopEvents(){for(var i=0;i<evStops.length;i++){try{evStops[i]&&evStops[i].stop&&evStops[i].stop();}catch(e){}}evStops=[];}
 window.addEventListener('pagehide',stopEvents);window.addEventListener('unload',stopEvents);
-function msgs(){return Array.isArray(S.messages)?S.messages:[];}
-function chatLen(){return Number(S.chatLen||0)||msgs().length;}
+function msgs(){var S=live();return Array.isArray(S.messages)?S.messages:[];}
+function chatLen(){var S=live();return Number(S.chatLen||0)||msgs().length;}
 function byId(id){var a=msgs();for(var i=0;i<a.length;i++){if(a[i].message_id===id)return a[i];}return null;}
-function normId(v){if(v===undefined||v===null||v===""||v==="latest")return S.latestId;var n=Number(v);if(!isFinite(n))return S.latestId;if(n<0)n=chatLen()+n;return n;}
-function msgVars(id){if(id===S.currentId)return S.latest||{};var m=byId(id);return (m&&m.data)||{};}
-window.getVariables=function(opt){opt=opt||{};var t=opt.type||"chat";
+function normId(v){var S=live();if(v===undefined||v===null||v===""||v==="latest")return S.latestId;var n=Number(v);if(!isFinite(n))return S.latestId;if(n<0)n=chatLen()+n;return n;}
+function msgVars(id){var S=live();if(id===S.currentId)return S.latest||{};var m=byId(id);return (m&&m.data)||{};}
+window.getVariables=function(opt){var S=live();opt=opt||{};var t=opt.type||"chat";
 if(t==="message")return msgVars(normId(opt.message_id));
 if(t==="chat")return S.chat||{};
 if(t==="global")return (S.globals&&S.globals.global)||{};
 if(t==="character")return (S.globals&&S.globals.character)||{};
 if(t==="script")return (S.globals&&S.globals.script)||{};
 return S.all||{};};
-window.getAllVariables=function(){return S.all||{};};
-window.getCurrentMessageId=function(){return S.currentId;};
-window.getLastMessageId=function(){return S.lastId;};
+window.getAllVariables=function(){return live().all||{};};
+window.getCurrentMessageId=function(){return live().currentId;};
+window.getLastMessageId=function(){return live().lastId;};
 window.eventOn=function(t,l){var r=hostCall('eventOn',arguments);if(r.ok){evStops.push(r.v);return r.v;}return {stop:function(){}};};
 window.eventOnce=function(t,l){var r=hostCall('eventOnce',arguments);if(r.ok)return r.v;return {stop:function(){}};};
 window.eventRemoveListener=function(t,l){return hostCall('eventRemoveListener',arguments);};
 window.eventEmit=function(t){return hostCall('eventEmit',arguments);};
-window.getChatMessages=function(arg,opt){opt=opt||{};
+window.getChatMessages=function(arg,opt){var S=live();opt=opt||{};
 var a=msgs(),total=chatLen();
 var role=opt.role||"all",hide=opt.hide_state||"all",inc=!!opt.include_swipes;
 var raw=(arg===undefined||arg===null)?"":String(arg).replace(/\\{\\{lastMessageId\\}\\}/gi,String(S.lastId)).replace(/\\{\\{currentMessageId\\}\\}/gi,String(S.currentId)).trim();
@@ -438,7 +441,6 @@ return out;};
 window.setChatMessages=function(list,opt){var r=hostCall('setChatMessages',arguments);if(r.ok)return r.v;return call("setChatMessages",[list||[],opt||{}]).then(function(){return true;});};
 window.triggerSlash=function(cmd){var r=hostCall('triggerSlash',arguments);if(r.ok)return r.v;return call("triggerSlash",[String(cmd)]);};
 window.waitGlobalInitialized=function(){return Promise.resolve();};
-
 window.replaceVariables=function(vars,opt){var r=hostCall('replaceVariables',arguments);if(r.ok)return r.v;return call("replaceVariables",[vars||{},opt||{type:"chat"}]).then(function(){return true;});};
 window.insertOrAssignVariables=function(vars,opt){var r=hostCall('insertOrAssignVariables',arguments);if(r.ok)return r.v;return call("insertOrAssignVariables",[vars||{},opt||{type:"chat"}]).then(function(){return true;});};
 window.updateVariablesWith=function(updater,opt){var hr=hostCall('updateVariablesWith',arguments);if(hr.ok)return hr.v;opt=opt||{type:"chat"};var cur;try{cur=window.getVariables(opt);}catch(e){cur={};}var res;try{res=updater(cur);}catch(e){return Promise.reject(e);}
@@ -446,13 +448,13 @@ if(res&&typeof res.then==="function")return res.then(function(nv){nv=nv||{};retu
 res=res||{};return call("replaceVariables",[res,opt]).then(function(){return res;});};
 window.deleteVariable=function(key,opt){var r=hostCall('deleteVariable',arguments);if(r.ok)return r.v;return call("deleteVariable",[String(key),opt||{type:"chat"}]).then(function(){return true;});};
 window.Mvu={events:{VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",COMMAND_PARSED:"mag_command_parsed",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",BEFORE_MESSAGE_UPDATE:"mag_before_message_update"},
-getMvuData:function(opt){return window.getVariables(opt||{type:"message",message_id:S.currentId});},
-getCurrentMvuData:function(){return S.latest||{};},
-parseMessage:function(text,old){return call("parseMessage",[String(text),old||window.Mvu.getMvuData({type:"message",message_id:S.currentId})]);},
-replaceMvuData:function(data,opt){return call("replaceMvuData",[data||{},opt||{type:"message",message_id:S.currentId}]).then(function(){return true;});},
-replaceCurrentMvuData:function(data){return window.Mvu.replaceMvuData(data,{type:"message",message_id:S.currentId});}};
+getMvuData:function(opt){var S=live();return window.getVariables(opt||{type:"message",message_id:S.currentId});},
+getCurrentMvuData:function(){return live().latest||{};},
+parseMessage:function(text,old){var S=live();return call("parseMessage",[String(text),old||window.Mvu.getMvuData({type:"message",message_id:S.currentId})]);},
+replaceMvuData:function(data,opt){var S=live();return call("replaceMvuData",[data||{},opt||{type:"message",message_id:S.currentId}]).then(function(){return true;});},
+replaceCurrentMvuData:function(data){var S=live();return window.Mvu.replaceMvuData(data,{type:"message",message_id:S.currentId});}};
 window.toastr={info:function(m,t){call("toast",["info",String(m||"")]).catch(function(){});},success:function(m,t){call("toast",["success",String(m||"")]).catch(function(){});},warning:function(m,t){call("toast",["warning",String(m||"")]).catch(function(){});},error:function(m,t){call("toast",["error",String(m||"")]).catch(function(){});}};
-window.SillyTavern={getContext:function(){var r=hostCall('__stContext',[]);if(r.ok&&r.v)return r.v;return {name1:S.charName||"",name2:S.userName||"",chat:msgs().map(function(m){return {name:m.name,is_user:m.role==="user",is_system:m.role==="system",mes:m.message};})};}};
+window.SillyTavern={getContext:function(){var r=hostCall('__stContext',[]);if(r.ok&&r.v)return r.v;var S=live();return {name1:S.charName||"",name2:S.userName||"",chat:msgs().map(function(m){return {name:m.name,is_user:m.role==="user",is_system:m.role==="system",mes:m.message};})};}};
 })();`;
   return '<script>' + shim + '<\/script>';
 }
@@ -1032,16 +1034,22 @@ function renderSourceHtml(cand, snapshot) {
   return out;
 }
 
-function buildSourceDoc(html, snapshot, snapJson) {
-  const shim = buildBridgeShim(snapshot, snapJson);
+const sourceDocCache = new Map();
+/* 文档只由 HTML 本身决定（数据走同源直通，不再内嵌快照），同一份模板只拼一次字符串 */
+function buildSourceDoc(html) {
+  let doc = sourceDocCache.get(html);
+  if (doc) return doc;
+  const shim = buildBridgeShim();
   const baseCss = '<style>html,body{margin:0!important;padding:0!important;background:transparent!important;}html{overflow-x:hidden!important;}body{padding:0 2px 4px!important;box-sizing:border-box!important;}</style>';
   if (/<html[\s>]/i.test(html)) {
-    let doc = html;
-    if (/<head[^>]*>/i.test(doc)) doc = doc.replace(/<head[^>]*>/i, (m) => m + baseCss + shim);
-    else doc = baseCss + shim + doc;
-    return doc;
+    if (/<head[^>]*>/i.test(html)) doc = html.replace(/<head[^>]*>/i, (m) => m + baseCss + shim);
+    else doc = baseCss + shim + html;
+  } else {
+    doc = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + baseCss + shim + '</head><body>' + html + '</body></html>';
   }
-  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + baseCss + shim + '</head><body>' + html + '</body></html>';
+  if (sourceDocCache.size > 8) sourceDocCache.clear();
+  sourceDocCache.set(html, doc);
+  return doc;
 }
 
 function buildHideCss() {
@@ -2080,7 +2088,7 @@ const dockState = {
   stack: null,
   tabsEl: null,
   active: '',
-  snapJson: '',
+  liveState: null,
   dirty: true,
   tabPos: null,
   lastDockSide: 'left',
@@ -2617,6 +2625,10 @@ function syncTabs(visibleNames) {
   });
 }
 
+function isDynamicHtml(html) {
+  return /<script|onclick|onchange|oninput|addEventListener|getVariables|getAllVariables|getChatMessages|Mvu\.|stat_data/i.test(String(html || ''));
+}
+
 function renderDock() {
   ensureDockDom();
   const stack = dockState.stack;
@@ -2646,18 +2658,17 @@ function renderDock() {
   if (oldHint) oldHint.remove();
 
   let snapshot = {};
-  let snapJson = '';
   try {
     snapshot = buildSnapshot();
-    snapJson = JSON.stringify(snapshot);
   } catch (e) {
     snapshot = {};
-    snapJson = '';
   }
-  dockState.snapJson = snapJson;
-  // 状态栏模板通常是静态 HTML + 脚本运行时读变量：切 swipe / 变量更新时 HTML 不变但快照变了，
-  // 必须按快照签名判断是否重建 iframe，否则会一直显示上一次（甚至其他 swipe）的状态
-  const snapSig = hashKey(snapJson || '');
+  dockState.liveState = snapshot;
+  // 状态签名只哈希真正影响渲染的东西（当前楼层 / swipe / 正文 / 变量），不序列化整份消息列表
+  let snapSig = '';
+  try {
+    snapSig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.raw, snapshot.latest, snapshot.chat, snapshot.globals]));
+  } catch (e) { snapSig = ''; }
 
   // 先算出所有来源的 HTML：当前 swipe 没有命中占位符的来源直接不显示（不出提示、不占位）
   const visible = [];
@@ -2692,18 +2703,18 @@ function renderDock() {
     }
     const isActive = cand.name === dockState.active;
     item.wrap.classList.toggle('st-sd-item-off', !isActive);
-    // 非当前标签页：只保留旧的（隐藏）iframe，不重建；切回来时再按最新快照渲染
     if (!isActive) return;
-    if (item.html === html && item.frame && item.sig === snapSig) return;
-    let doc = '';
-    try {
-      doc = buildSourceDoc(html, snapshot, snapJson);
-    } catch (e) {
-      doc = '';
+    // 纯静态 HTML（没有脚本、不读变量）：只要 HTML 没变就不重建 iframe，变量更新零开销
+    const dynamic = isDynamicHtml(html);
+    const sig = dynamic ? snapSig : 'static:' + hashKey(html);
+    if (item.html === html && item.frame && item.sig === sig) {
+      try { if (item.frame.contentWindow) item.frame.contentWindow.__sdState = snapshot; } catch (e) {}
+      return;
     }
+    const doc = buildSourceDoc(html);
     if (!doc) return;
     item.html = html;
-    item.sig = snapSig;
+    item.sig = sig;
     if (!item.frame) createFrame(item, doc, false);
     else createFrame(item, doc, true);
   });

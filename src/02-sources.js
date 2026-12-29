@@ -345,16 +345,22 @@ function renderSourceHtml(cand, snapshot) {
   return out;
 }
 
-function buildSourceDoc(html, snapshot, snapJson) {
-  const shim = buildBridgeShim(snapshot, snapJson);
+const sourceDocCache = new Map();
+/* 文档只由 HTML 本身决定（数据走同源直通，不再内嵌快照），同一份模板只拼一次字符串 */
+function buildSourceDoc(html) {
+  let doc = sourceDocCache.get(html);
+  if (doc) return doc;
+  const shim = buildBridgeShim();
   const baseCss = '<style>html,body{margin:0!important;padding:0!important;background:transparent!important;}html{overflow-x:hidden!important;}body{padding:0 2px 4px!important;box-sizing:border-box!important;}</style>';
   if (/<html[\s>]/i.test(html)) {
-    let doc = html;
-    if (/<head[^>]*>/i.test(doc)) doc = doc.replace(/<head[^>]*>/i, (m) => m + baseCss + shim);
-    else doc = baseCss + shim + doc;
-    return doc;
+    if (/<head[^>]*>/i.test(html)) doc = html.replace(/<head[^>]*>/i, (m) => m + baseCss + shim);
+    else doc = baseCss + shim + html;
+  } else {
+    doc = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + baseCss + shim + '</head><body>' + html + '</body></html>';
   }
-  return '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + baseCss + shim + '</head><body>' + html + '</body></html>';
+  if (sourceDocCache.size > 8) sourceDocCache.clear();
+  sourceDocCache.set(html, doc);
+  return doc;
 }
 
 function buildHideCss() {
