@@ -358,8 +358,8 @@ function renderSourceHtml(cand, snapshot) {
   return out;
 }
 
-function buildSourceDoc(html, snapshot) {
-  const shim = buildBridgeShim(snapshot);
+function buildSourceDoc(html, snapshot, snapJson) {
+  const shim = buildBridgeShim(snapshot, snapJson);
   const baseCss = '<style>html,body{margin:0!important;padding:0!important;background:transparent!important;}html{overflow-x:hidden!important;}body{padding:0 2px 4px!important;box-sizing:border-box!important;}</style>';
   if (/<html[\s>]/i.test(html)) {
     let doc = html;
@@ -377,7 +377,10 @@ function buildHideCss() {
   list.forEach((c) => {
     if (c.strategy === 'css' && c.selector) {
       const sel = c.selector;
+      // display:none 直接把原状态栏移出文档流，不留空白、不引起重排；
+      // 同时把只剩状态栏的包裹块（<p>/<pre>）一起收掉，避免空壳留下外边距
       css += '#chat .mes_text ' + sel + ' { display: none !important; }\n';
+      css += '#chat .mes_text p:has(> ' + sel + ':only-child), #chat .mes_text pre:has(> code > ' + sel + ':only-child) { display: none !important; }\n';
     }
   });
   return css;

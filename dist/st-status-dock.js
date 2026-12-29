@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.9.1 | 通用状态栏侧边栏 | built 2026-12-29T16:00:40.724Z */
+/*! ST-StatusDock v0.10.0 | 通用状态栏侧边栏 | built 2026-12-29T16:15:05.666Z */
 (function () {
 'use strict';
-const VERSION = "0.9.1";
+const VERSION = "0.10.0";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -338,8 +338,8 @@ function buildSnapshot() {
 }
 
 /* ---- iframe 内桥接 shim ---- */
-function buildBridgeShim(snapshot) {
-  const S = JSON.stringify(snapshot).replace(/</g, '\\u003c');
+function buildBridgeShim(snapshot, snapJson) {
+  const S = (snapJson || JSON.stringify(snapshot)).replace(/</g, '\\u003c');
   const shim = `(function(){
 var S=${S};
 var pending={},seq=0;
@@ -386,9 +386,16 @@ window.setChatMessages=function(list,opt){return call("setChatMessages",[list||[
 window.triggerSlash=function(cmd){return call("triggerSlash",[String(cmd)]);};
 window.waitGlobalInitialized=function(){return Promise.resolve();};
 window.eventOn=function(){};window.eventRemoveListener=function(){};window.eventOnce=function(){};
-window.Mvu={events:{},
+window.replaceVariables=function(vars,opt){return call("replaceVariables",[vars||{},opt||{type:"chat"}]).then(function(){return true;});};
+window.insertOrAssignVariables=function(vars,opt){return call("insertOrAssignVariables",[vars||{},opt||{type:"chat"}]).then(function(){return true;});};
+window.updateVariablesWith=function(updater,opt){opt=opt||{type:"chat"};var cur;try{cur=window.getVariables(opt);}catch(e){cur={};}var res;try{res=updater(cur);}catch(e){return Promise.reject(e);}
+if(res&&typeof res.then==="function")return res.then(function(nv){nv=nv||{};return call("replaceVariables",[nv,opt]).then(function(){return nv;});});
+res=res||{};return call("replaceVariables",[res,opt]).then(function(){return res;});};
+window.deleteVariable=function(key,opt){return call("deleteVariable",[String(key),opt||{type:"chat"}]).then(function(){return true;});};
+window.Mvu={events:{VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",COMMAND_PARSED:"mag_command_parsed",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",BEFORE_MESSAGE_UPDATE:"mag_before_message_update"},
 getMvuData:function(opt){return window.getVariables(opt||{type:"message",message_id:S.currentId});},
 getCurrentMvuData:function(){return S.latest||{};},
+parseMessage:function(text,old){return call("parseMessage",[String(text),old||window.Mvu.getMvuData({type:"message",message_id:S.currentId})]);},
 replaceMvuData:function(data,opt){return call("replaceMvuData",[data||{},opt||{type:"message",message_id:S.currentId}]).then(function(){return true;});},
 replaceCurrentMvuData:function(data){return window.Mvu.replaceMvuData(data,{type:"message",message_id:S.currentId});}};
 window.toastr={info:function(m,t){call("toast",["info",String(m||"")]).catch(function(){});},success:function(m,t){call("toast",["success",String(m||"")]).catch(function(){});},warning:function(m,t){call("toast",["warning",String(m||"")]).catch(function(){});},error:function(m,t){call("toast",["error",String(m||"")]).catch(function(){});}};
@@ -416,6 +423,8 @@ function installCallBridge() {
         }
       } catch (e) {}
     };
+    // 状态栏里改完变量/消息后：尽快用新数据重建面板（新快照 → 签名变化 → iframe 用新变量重新渲染）
+    const afterWrite = () => scheduleDockRefresh(200);
     try {
       if (method === 'triggerSlash') {
         if (typeof triggerSlash !== 'function') return reply(false, 'triggerSlash 不可用');
@@ -435,7 +444,32 @@ function installCallBridge() {
         if (typeof setChatMessages !== 'function') return reply(false, 'setChatMessages 不可用');
         Promise.resolve(setChatMessages(args[0] || [], args[1] || {})).then(() => {
           reply(true, true);
-          scheduleDockRefresh(500);
+          afterWrite();
+        }, (err) => reply(false, (err && err.message) || err));
+        return;
+      }
+      if (method === 'replaceVariables' || method === 'insertOrAssignVariables' || method === 'deleteVariable') {
+        const fn = method === 'replaceVariables' ? (typeof replaceVariables === 'function' ? replaceVariables : null)
+          : method === 'insertOrAssignVariables' ? (typeof insertOrAssignVariables === 'function' ? insertOrAssignVariables : null)
+            : (typeof deleteVariable === 'function' ? deleteVariable : null);
+        if (!fn) return reply(false, method + ' 不可用');
+        const opt = args[1] && typeof args[1] === 'object' ? args[1] : { type: 'chat' };
+        Promise.resolve(fn(args[0] || (method === 'deleteVariable' ? '' : {}), opt)).then((res) => {
+          reply(true, res === undefined ? true : res);
+          afterWrite();
+        }, (err) => reply(false, (err && err.message) || err));
+        return;
+      }
+      if (method === 'parseMessage') {
+        let fn = null;
+        try { if (typeof Mvu !== 'undefined' && Mvu && typeof Mvu.parseMessage === 'function') fn = Mvu.parseMessage; } catch (e) {}
+        if (!fn) {
+          try { if (hostWin.Mvu && typeof hostWin.Mvu.parseMessage === 'function') fn = hostWin.Mvu.parseMessage; } catch (e) {}
+        }
+        if (!fn) return reply(false, 'Mvu.parseMessage 不可用');
+        Promise.resolve(fn(String(args[0] || ''), args[1] || {})).then((res) => {
+          reply(true, res);
+          if (res) afterWrite();
         }, (err) => reply(false, (err && err.message) || err));
         return;
       }
@@ -454,7 +488,7 @@ function installCallBridge() {
         if (!fn) return reply(false, 'Mvu.replaceMvuData 不可用');
         Promise.resolve(fn(addr, data)).then(() => {
           reply(true, true);
-          scheduleDockRefresh(500);
+          afterWrite();
         }, (err) => reply(false, (err && err.message) || err));
         return;
       }
@@ -958,8 +992,8 @@ function renderSourceHtml(cand, snapshot) {
   return out;
 }
 
-function buildSourceDoc(html, snapshot) {
-  const shim = buildBridgeShim(snapshot);
+function buildSourceDoc(html, snapshot, snapJson) {
+  const shim = buildBridgeShim(snapshot, snapJson);
   const baseCss = '<style>html,body{margin:0!important;padding:0!important;background:transparent!important;}html{overflow-x:hidden!important;}body{padding:0 2px 4px!important;box-sizing:border-box!important;}</style>';
   if (/<html[\s>]/i.test(html)) {
     let doc = html;
@@ -977,7 +1011,10 @@ function buildHideCss() {
   list.forEach((c) => {
     if (c.strategy === 'css' && c.selector) {
       const sel = c.selector;
+      // display:none 直接把原状态栏移出文档流，不留空白、不引起重排；
+      // 同时把只剩状态栏的包裹块（<p>/<pre>）一起收掉，避免空壳留下外边距
       css += '#chat .mes_text ' + sel + ' { display: none !important; }\n';
+      css += '#chat .mes_text p:has(> ' + sel + ':only-child), #chat .mes_text pre:has(> code > ' + sel + ':only-child) { display: none !important; }\n';
     }
   });
   return css;
@@ -1961,14 +1998,26 @@ const DOCK_CSS = `
 #st-status-dock-pane.st-sd-float.show { opacity: 1; visibility: visible; pointer-events: auto; transform: translate(-50%, -50%) scale(1); }
 #st-status-dock-pane.st-sd-float.st-sd-full { left: 0; top: 0; transform: none; width: 100vw; height: 100vh; height: 100dvh; max-width: none; }
 #st-status-dock-pane.st-sd-dock.st-sd-full { width: 100vw; max-width: none; }
-#st-status-dock-pane .st-sd-close { position: absolute; top: 10px; right: 10px; z-index: 8; width: 34px; height: 34px; padding: 0; border-radius: 50%; border: 1px solid var(--sd-border, rgba(214,190,140,.55)); background: var(--sd-close-bg, rgba(20,16,11,.72)); color: var(--sd-close-fg, var(--sd-fg, #f4ebd6)); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; box-shadow: 0 2px 10px rgba(0,0,0,.35), inset 0 1px 0 rgba(255,255,255,.14); transition: transform .16s ease, filter .16s ease, background-color .16s ease; -webkit-tap-highlight-color: transparent; }
-#st-status-dock-pane .st-sd-close svg { width: 18px; height: 18px; display: block; transition: transform .18s ease; }
-#st-status-dock-pane.st-sd-right .st-sd-close { right: auto; left: 10px; }
+#st-status-dock-pane .st-sd-close { position: absolute; top: 8px; right: 8px; z-index: 8; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--sd-close-fg, var(--sd-fg, #f4ebd6)); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; box-shadow: none; opacity: .72; transition: transform .16s ease, opacity .16s ease; -webkit-tap-highlight-color: transparent; }
+#st-status-dock-pane .st-sd-close svg { width: 19px; height: 19px; display: block; transition: transform .18s ease; filter: drop-shadow(0 1px 2px rgba(0,0,0,.4)); }
+#st-status-dock-pane.st-sd-right .st-sd-close { right: auto; left: 8px; }
 #st-status-dock-pane.st-sd-right .st-sd-close svg { transform: scaleX(-1); }
-#st-status-dock-pane .st-sd-close:hover { filter: brightness(1.12); transform: scale(1.06); }
+#st-status-dock-pane .st-sd-close:hover { opacity: 1; transform: scale(1.08); }
 #st-status-dock-pane .st-sd-close:active { transform: scale(.92); }
+#st-status-dock-pane .st-sd-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 12px 46px 6px 14px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -ms-overflow-style: none; box-sizing: border-box; }
+#st-status-dock-pane.st-sd-right .st-sd-tabs { padding: 12px 14px 6px 46px; }
+#st-status-dock-pane .st-sd-tabs::-webkit-scrollbar { display: none; }
+#st-status-dock-pane .st-sd-tabs.st-sd-tabs-off { display: none; }
+#st-status-dock-pane .st-sd-tab { flex: 0 0 auto; max-width: 190px; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px 5px 11px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--sd-fg, #ececec); font: 600 12.5px/1.35 "Noto Serif SC","Songti SC",serif; letter-spacing: .3px; white-space: nowrap; cursor: pointer; opacity: .68; transition: opacity .16s ease, background-color .16s ease, border-color .16s ease, color .16s ease, transform .12s ease; -webkit-tap-highlight-color: transparent; }
+#st-status-dock-pane .st-sd-tab .st-sd-tab-txt { overflow: hidden; text-overflow: ellipsis; }
+#st-status-dock-pane .st-sd-tab .st-sd-tab-dot { flex: 0 0 auto; width: 5px; height: 5px; border-radius: 50%; background: currentColor; opacity: .55; transition: opacity .16s ease, transform .16s ease; }
+#st-status-dock-pane .st-sd-tab:hover { opacity: .95; background: rgba(255,255,255,.07); }
+#st-status-dock-pane .st-sd-tab:active { transform: scale(.97); }
+#st-status-dock-pane .st-sd-tab.on { opacity: 1; color: var(--sd-accent, #e6c07b); background: color-mix(in srgb, var(--sd-accent, #e6c07b) 16%, transparent); border-color: color-mix(in srgb, var(--sd-accent, #e6c07b) 42%, transparent); box-shadow: 0 1px 6px rgba(0,0,0,.16), inset 0 1px 0 rgba(255,255,255,.08); }
+#st-status-dock-pane .st-sd-tab.on .st-sd-tab-dot { opacity: 1; transform: scale(1.15); }
 #st-status-dock-pane .st-sd-stack { flex: 1 1 auto; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: 8px 4px 14px; box-sizing: border-box; display: flex; flex-direction: column; gap: 10px; overscroll-behavior: contain; -webkit-overflow-scrolling: touch; }
 #st-status-dock-pane .st-sd-item { position: relative; width: 100%; min-width: 0; flex: 0 0 auto; contain: layout paint; }
+#st-status-dock-pane .st-sd-item.st-sd-item-off { display: none; }
 #st-status-dock-pane .st-sd-frame { display: block; width: 100%; border: 0; background: transparent; }
 #st-status-dock-pane .st-sd-empty-hint { padding: 16px 14px; font-size: 13px; line-height: 1.7; color: var(--sd-fg, #ddd); opacity: .9; }
 `;
@@ -1989,6 +2038,10 @@ const dockState = {
   scrim: null,
   pane: null,
   stack: null,
+  tabsEl: null,
+  active: '',
+  snapJson: '',
+  dirty: true,
   tabPos: null,
   lastDockSide: 'left',
   dragSuppressClick: false,
@@ -2247,10 +2300,11 @@ function ensureDockDom() {
   if (!dockState.pane) {
     const pane = hostDoc.createElement('div');
     pane.id = 'st-status-dock-pane';
-    pane.innerHTML = '<div class="st-sd-stack"></div><button type="button" class="st-sd-close" title="收起状态栏（Esc）" aria-label="收起状态栏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></button>';
+    pane.innerHTML = '<div class="st-sd-tabs st-sd-tabs-off" role="tablist"></div><div class="st-sd-stack"></div><button type="button" class="st-sd-close" title="收起状态栏（Esc）" aria-label="收起状态栏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></button>';
     pane.querySelector('.st-sd-close').addEventListener('click', () => closeDock());
     (hostDoc.body || hostDoc.documentElement).appendChild(pane);
     dockState.pane = pane;
+    dockState.tabsEl = pane.querySelector('.st-sd-tabs');
     dockState.stack = pane.querySelector('.st-sd-stack');
   }
   if (!dockState.keyHandler) {
@@ -2291,7 +2345,7 @@ function startFitTimer() {
     const names = Object.keys(dockState.items);
     for (let i = 0; i < names.length; i++) {
       const it = dockState.items[names[i]];
-      if (it && it.frame && it.frame.isConnected) fitFrame(it.frame, it);
+      if (it && it.frame && it.frame.isConnected && !it.wrap.classList.contains('st-sd-item-off')) fitFrame(it.frame, it);
     }
   }, 800);
 }
@@ -2433,10 +2487,64 @@ function removeItem(name) {
   delete dockState.items[name];
 }
 
+function tabTitle(name) {
+  const s = String(name || '').trim();
+  const short = s.replace(/^状态栏[\s·\-_:：]*/, '').trim();
+  const t = short || s;
+  return t.length > 14 ? t.slice(0, 13) + '…' : t;
+}
+
+function syncTabs(visibleNames) {
+  const el = dockState.tabsEl;
+  if (!el) return;
+  if (visibleNames.length <= 1) {
+    if (el._sig !== '') {
+      el.innerHTML = '';
+      el._sig = '';
+    }
+    el.classList.add('st-sd-tabs-off');
+    return;
+  }
+  el.classList.remove('st-sd-tabs-off');
+  const sig = visibleNames.join('\u0001') + '\u0002' + dockState.active;
+  if (el._sig === sig) return;
+  el._sig = sig;
+  el.innerHTML = '';
+  visibleNames.forEach((n) => {
+    const on = n === dockState.active;
+    const b = hostDoc.createElement('button');
+    b.type = 'button';
+    b.className = 'st-sd-tab' + (on ? ' on' : '');
+    b.setAttribute('role', 'tab');
+    b.setAttribute('aria-selected', on ? 'true' : 'false');
+    b.title = n;
+    const dot = hostDoc.createElement('span');
+    dot.className = 'st-sd-tab-dot';
+    const txt = hostDoc.createElement('span');
+    txt.className = 'st-sd-tab-txt';
+    txt.textContent = tabTitle(n);
+    b.appendChild(dot);
+    b.appendChild(txt);
+    b.addEventListener('click', (e) => {
+      try {
+        e.preventDefault();
+        e.stopPropagation();
+      } catch (err) {}
+      if (dockState.active === n) return;
+      dockState.active = n;
+      try {
+        renderDock();
+      } catch (err) {}
+    });
+    el.appendChild(b);
+  });
+}
+
 function renderDock() {
   ensureDockDom();
   const stack = dockState.stack;
   if (!stack) return;
+  dockState.dirty = false;
   const selected = settings.enabled ? selectedCandidates() : [];
   const names = selected.map((c) => c.name);
   Object.keys(dockState.items).forEach((n) => {
@@ -2444,6 +2552,8 @@ function renderDock() {
   });
   if (!selected.length) {
     Object.keys(dockState.items).forEach((n) => removeItem(n));
+    dockState.active = '';
+    syncTabs([]);
     let hint = stack.querySelector('.st-sd-empty-hint');
     if (!hint) {
       hint = hostDoc.createElement('div');
@@ -2457,17 +2567,43 @@ function renderDock() {
   }
   const oldHint = stack.querySelector('.st-sd-empty-hint');
   if (oldHint) oldHint.remove();
+
   let snapshot = {};
-  try { snapshot = buildSnapshot(); } catch (e) { snapshot = {}; }
+  let snapJson = '';
+  try {
+    snapshot = buildSnapshot();
+    snapJson = JSON.stringify(snapshot);
+  } catch (e) {
+    snapshot = {};
+    snapJson = '';
+  }
+  dockState.snapJson = snapJson;
   // 状态栏模板通常是静态 HTML + 脚本运行时读变量：切 swipe / 变量更新时 HTML 不变但快照变了，
   // 必须按快照签名判断是否重建 iframe，否则会一直显示上一次（甚至其他 swipe）的状态
-  let snapSig = '';
-  try {
-    snapSig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.latest, snapshot.all, snapshot.chat, snapshot.raw, snapshot.messages, snapshot.charName, snapshot.userName]));
-  } catch (e) { snapSig = ''; }
+  const snapSig = hashKey(snapJson || '');
+
+  // 先算出所有来源的 HTML：当前 swipe 没有命中占位符的来源直接不显示（不出提示、不占位）
+  const visible = [];
   selected.forEach((cand) => {
     let html = '';
-    try { html = renderSourceHtml(cand, snapshot); } catch (e) { html = ''; }
+    try {
+      html = renderSourceHtml(cand, snapshot);
+    } catch (e) {
+      html = '';
+    }
+    if (html) visible.push({ cand: cand, html: html });
+  });
+  const visibleNames = visible.map((v) => v.cand.name);
+  Object.keys(dockState.items).forEach((n) => {
+    if (visibleNames.indexOf(n) < 0) removeItem(n);
+  });
+  if (dockState.active && visibleNames.indexOf(dockState.active) < 0) dockState.active = '';
+  if (!dockState.active && visibleNames.length) dockState.active = visibleNames[0];
+  syncTabs(visibleNames);
+
+  visible.forEach((v) => {
+    const cand = v.cand;
+    const html = v.html;
     let item = dockState.items[cand.name];
     if (!item) {
       const wrap = hostDoc.createElement('div');
@@ -2477,28 +2613,17 @@ function renderDock() {
       item = { name: cand.name, wrap: wrap, frame: null, html: '', sig: '', ro: null };
       dockState.items[cand.name] = item;
     }
-    if (!html) {
-      if (item.html === '__empty__') return;
-      item.html = '__empty__';
-      item.sig = '';
-      if (item.frame) {
-        try { item.frame.remove(); } catch (e) {}
-        item.frame = null;
-      }
-      let hint = item.wrap.querySelector('.st-sd-empty-hint');
-      if (!hint) {
-        hint = hostDoc.createElement('div');
-        hint.className = 'st-sd-empty-hint';
-        item.wrap.appendChild(hint);
-      }
-      hint.textContent = '「' + cand.name + '」在本楼没有匹配到占位符（且模板依赖捕获组），暂时无法显示。';
-      return;
-    }
+    const isActive = cand.name === dockState.active;
+    item.wrap.classList.toggle('st-sd-item-off', !isActive);
+    // 非当前标签页：只保留旧的（隐藏）iframe，不重建；切回来时再按最新快照渲染
+    if (!isActive) return;
     if (item.html === html && item.frame && item.sig === snapSig) return;
-    const prevHint = item.wrap.querySelector('.st-sd-empty-hint');
-    if (prevHint) prevHint.remove();
     let doc = '';
-    try { doc = buildSourceDoc(html, snapshot); } catch (e) { doc = ''; }
+    try {
+      doc = buildSourceDoc(html, snapshot, snapJson);
+    } catch (e) {
+      doc = '';
+    }
     if (!doc) return;
     item.html = html;
     item.sig = snapSig;
@@ -2514,8 +2639,15 @@ function scheduleDockRefresh(delay) {
     dockState.refreshTimer = 0;
     if (!settings.enabled) return;
     updateHideCss();
-    if (dockState.open || Object.keys(dockState.items).length > 0) {
-      try { renderDock(); } catch (e) { console.warn('[ST-StatusDock] 刷新状态栏失败', e); }
+    if (dockState.open) {
+      try {
+        renderDock();
+      } catch (e) {
+        console.warn('[ST-StatusDock] 刷新状态栏失败', e);
+      }
+    } else {
+      // 面板没打开时不重建 iframe，等打开时再按最新快照渲染
+      dockState.dirty = true;
     }
     if (panelEl && panelEl.classList.contains('show')) renderSourceList();
   }, typeof delay === 'number' ? delay : 450);
@@ -2811,6 +2943,8 @@ function unmountDockApp() {
   dockState.scrim = null;
   dockState.pane = null;
   dockState.stack = null;
+  dockState.tabsEl = null;
+  dockState.active = '';
   dockState.hookedDoc = null;
   dockState.open = false;
   dockState.hideCss = '';

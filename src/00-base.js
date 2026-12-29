@@ -332,8 +332,8 @@ function buildSnapshot() {
 }
 
 /* ---- iframe 内桥接 shim ---- */
-function buildBridgeShim(snapshot) {
-  const S = JSON.stringify(snapshot).replace(/</g, '\\u003c');
+function buildBridgeShim(snapshot, snapJson) {
+  const S = (snapJson || JSON.stringify(snapshot)).replace(/</g, '\\u003c');
   const shim = `(function(){
 var S=${S};
 var pending={},seq=0;
@@ -380,9 +380,16 @@ window.setChatMessages=function(list,opt){return call("setChatMessages",[list||[
 window.triggerSlash=function(cmd){return call("triggerSlash",[String(cmd)]);};
 window.waitGlobalInitialized=function(){return Promise.resolve();};
 window.eventOn=function(){};window.eventRemoveListener=function(){};window.eventOnce=function(){};
-window.Mvu={events:{},
+window.replaceVariables=function(vars,opt){return call("replaceVariables",[vars||{},opt||{type:"chat"}]).then(function(){return true;});};
+window.insertOrAssignVariables=function(vars,opt){return call("insertOrAssignVariables",[vars||{},opt||{type:"chat"}]).then(function(){return true;});};
+window.updateVariablesWith=function(updater,opt){opt=opt||{type:"chat"};var cur;try{cur=window.getVariables(opt);}catch(e){cur={};}var res;try{res=updater(cur);}catch(e){return Promise.reject(e);}
+if(res&&typeof res.then==="function")return res.then(function(nv){nv=nv||{};return call("replaceVariables",[nv,opt]).then(function(){return nv;});});
+res=res||{};return call("replaceVariables",[res,opt]).then(function(){return res;});};
+window.deleteVariable=function(key,opt){return call("deleteVariable",[String(key),opt||{type:"chat"}]).then(function(){return true;});};
+window.Mvu={events:{VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",COMMAND_PARSED:"mag_command_parsed",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",BEFORE_MESSAGE_UPDATE:"mag_before_message_update"},
 getMvuData:function(opt){return window.getVariables(opt||{type:"message",message_id:S.currentId});},
 getCurrentMvuData:function(){return S.latest||{};},
+parseMessage:function(text,old){return call("parseMessage",[String(text),old||window.Mvu.getMvuData({type:"message",message_id:S.currentId})]);},
 replaceMvuData:function(data,opt){return call("replaceMvuData",[data||{},opt||{type:"message",message_id:S.currentId}]).then(function(){return true;});},
 replaceCurrentMvuData:function(data){return window.Mvu.replaceMvuData(data,{type:"message",message_id:S.currentId});}};
 window.toastr={info:function(m,t){call("toast",["info",String(m||"")]).catch(function(){});},success:function(m,t){call("toast",["success",String(m||"")]).catch(function(){});},warning:function(m,t){call("toast",["warning",String(m||"")]).catch(function(){});},error:function(m,t){call("toast",["error",String(m||"")]).catch(function(){});}};
@@ -410,6 +417,8 @@ function installCallBridge() {
         }
       } catch (e) {}
     };
+    // 状态栏里改完变量/消息后：尽快用新数据重建面板（新快照 → 签名变化 → iframe 用新变量重新渲染）
+    const afterWrite = () => scheduleDockRefresh(200);
     try {
       if (method === 'triggerSlash') {
         if (typeof triggerSlash !== 'function') return reply(false, 'triggerSlash 不可用');
@@ -429,7 +438,32 @@ function installCallBridge() {
         if (typeof setChatMessages !== 'function') return reply(false, 'setChatMessages 不可用');
         Promise.resolve(setChatMessages(args[0] || [], args[1] || {})).then(() => {
           reply(true, true);
-          scheduleDockRefresh(500);
+          afterWrite();
+        }, (err) => reply(false, (err && err.message) || err));
+        return;
+      }
+      if (method === 'replaceVariables' || method === 'insertOrAssignVariables' || method === 'deleteVariable') {
+        const fn = method === 'replaceVariables' ? (typeof replaceVariables === 'function' ? replaceVariables : null)
+          : method === 'insertOrAssignVariables' ? (typeof insertOrAssignVariables === 'function' ? insertOrAssignVariables : null)
+            : (typeof deleteVariable === 'function' ? deleteVariable : null);
+        if (!fn) return reply(false, method + ' 不可用');
+        const opt = args[1] && typeof args[1] === 'object' ? args[1] : { type: 'chat' };
+        Promise.resolve(fn(args[0] || (method === 'deleteVariable' ? '' : {}), opt)).then((res) => {
+          reply(true, res === undefined ? true : res);
+          afterWrite();
+        }, (err) => reply(false, (err && err.message) || err));
+        return;
+      }
+      if (method === 'parseMessage') {
+        let fn = null;
+        try { if (typeof Mvu !== 'undefined' && Mvu && typeof Mvu.parseMessage === 'function') fn = Mvu.parseMessage; } catch (e) {}
+        if (!fn) {
+          try { if (hostWin.Mvu && typeof hostWin.Mvu.parseMessage === 'function') fn = hostWin.Mvu.parseMessage; } catch (e) {}
+        }
+        if (!fn) return reply(false, 'Mvu.parseMessage 不可用');
+        Promise.resolve(fn(String(args[0] || ''), args[1] || {})).then((res) => {
+          reply(true, res);
+          if (res) afterWrite();
         }, (err) => reply(false, (err && err.message) || err));
         return;
       }
@@ -448,7 +482,7 @@ function installCallBridge() {
         if (!fn) return reply(false, 'Mvu.replaceMvuData 不可用');
         Promise.resolve(fn(addr, data)).then(() => {
           reply(true, true);
-          scheduleDockRefresh(500);
+          afterWrite();
         }, (err) => reply(false, (err && err.message) || err));
         return;
       }
