@@ -955,10 +955,10 @@ function scheduleDockRefresh(delay) {
     } else {
       // 面板没打开时不重建 iframe，等打开时再按最新快照渲染
       dockState.dirty = true;
-      // 兜底：如果视觉上还残留着面板/遮罩（状态不一致），立刻同步收掉
-      if ((dockState.pane && dockState.pane.classList.contains('show')) || (dockState.scrim && dockState.scrim.classList.contains('show'))) {
-        try { syncDockUi(); } catch (e) {}
-      }
+      // 每次刷新都重算一次来源勾选状态并同步 UI：正则/来源刚加载好时侧边标签能立刻出现，
+      // 视觉上残留的面板/遮罩也会被一起收掉
+      dockState.hasSources = null;
+      try { syncDockUi(); } catch (e) {}
     }
     if (panelEl && panelEl.classList.contains('show')) renderSourceList();
   }, typeof delay === 'number' ? delay : 450);

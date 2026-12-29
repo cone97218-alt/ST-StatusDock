@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.15 | 通用状态栏侧边栏 | built 2026-12-29T18:50:31.582Z */
+/*! ST-StatusDock v0.10.17 | 通用状态栏侧边栏 | built 2026-12-29T18:58:05.981Z */
 (function () {
 'use strict';
-const VERSION = "0.10.15";
+const VERSION = "0.10.17";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -480,7 +480,7 @@ try{if(!window.$){var jr=hostCall('__sdJquery',[]);if(jr.ok&&jr.v){window.jQuery
 try{if(!window._){var lr=hostCall('__sdLodash',[]);if(lr.ok&&lr.v){window._=lr.v;}}}catch(e){}
 var evStops=[];
 function stopEvents(){for(var i=0;i<evStops.length;i++){try{evStops[i]&&evStops[i].stop&&evStops[i].stop();}catch(e){}}evStops=[];}
-window.addEventListener('pagehide',stopEvents);window.addEventListener('unload',stopEvents);
+window.addEventListener('pagehide',stopEvents);
 function msgs(){var S=live();return Array.isArray(S.messages)?S.messages:[];}
 function chatLen(){var S=live();return Number(S.chatLen||0)||msgs().length;}
 function byId(id){var a=msgs();for(var i=0;i<a.length;i++){if(a[i].message_id===id)return a[i];}return null;}
@@ -904,7 +904,13 @@ function suggestRegex(r) {
   return false;
 }
 
+let candCache = { key: "", list: null, ts: 0 };
+function invalidateCandidates() { candCache.list = null; }
 function getCandidates() {
+  let ck = '';
+  try { const c = getCtx(); ck = String(currentCharName()) + '|' + String((c && c.chatId) || ''); } catch (e) {}
+  const now = Date.now();
+  if (candCache.list && candCache.key === ck && now - candCache.ts < 800) return candCache.list;
   const list = getCharRegexes();
   const out = [];
   list.forEach((r) => {
@@ -925,6 +931,8 @@ function getCandidates() {
     if (a.suggested !== b.suggested) return a.suggested ? -1 : 1;
     return a.name.localeCompare(b.name, 'zh-Hans-CN');
   });
+  // 空列表（正则还没加载好 / 角色卡切换中）不缓存，避免把「没有来源」这个瞬态结果缓存住导致侧边标签消失
+  candCache = out.length ? { key: ck, list: out, ts: now } : { key: '', list: null, ts: 0 };
   return out;
 }
 
@@ -1175,6 +1183,7 @@ function isDynamicHtmlStr(html) {
   return /<script|onclick|onchange|oninput|addEventListener|getVariables|getAllVariables|getChatMessages|Mvu\.|stat_data/i.test(String(html || ''));
 }
 
+const sourceDocCache = new Map();
 function buildSourceDoc(html, flags) {
   const fl = flags || {};
   const key = html + '\u0001' + (fl.unlockHeight ? 'h' : '') + (fl.expandAll ? 'e' : '');
@@ -3104,10 +3113,10 @@ function scheduleDockRefresh(delay) {
     } else {
       // 面板没打开时不重建 iframe，等打开时再按最新快照渲染
       dockState.dirty = true;
-      // 兜底：如果视觉上还残留着面板/遮罩（状态不一致），立刻同步收掉
-      if ((dockState.pane && dockState.pane.classList.contains('show')) || (dockState.scrim && dockState.scrim.classList.contains('show'))) {
-        try { syncDockUi(); } catch (e) {}
-      }
+      // 每次刷新都重算一次来源勾选状态并同步 UI：正则/来源刚加载好时侧边标签能立刻出现，
+      // 视觉上残留的面板/遮罩也会被一起收掉
+      dockState.hasSources = null;
+      try { syncDockUi(); } catch (e) {}
     }
     if (panelEl && panelEl.classList.contains('show')) renderSourceList();
   }, typeof delay === 'number' ? delay : 450);

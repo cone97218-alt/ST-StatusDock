@@ -94,7 +94,13 @@ function suggestRegex(r) {
   return false;
 }
 
+let candCache = { key: "", list: null, ts: 0 };
+function invalidateCandidates() { candCache.list = null; }
 function getCandidates() {
+  let ck = '';
+  try { const c = getCtx(); ck = String(currentCharName()) + '|' + String((c && c.chatId) || ''); } catch (e) {}
+  const now = Date.now();
+  if (candCache.list && candCache.key === ck && now - candCache.ts < 800) return candCache.list;
   const list = getCharRegexes();
   const out = [];
   list.forEach((r) => {
@@ -115,6 +121,8 @@ function getCandidates() {
     if (a.suggested !== b.suggested) return a.suggested ? -1 : 1;
     return a.name.localeCompare(b.name, 'zh-Hans-CN');
   });
+  // 空列表（正则还没加载好 / 角色卡切换中）不缓存，避免把「没有来源」这个瞬态结果缓存住导致侧边标签消失
+  candCache = out.length ? { key: ck, list: out, ts: now } : { key: '', list: null, ts: 0 };
   return out;
 }
 
@@ -365,6 +373,7 @@ function isDynamicHtmlStr(html) {
   return /<script|onclick|onchange|oninput|addEventListener|getVariables|getAllVariables|getChatMessages|Mvu\.|stat_data/i.test(String(html || ''));
 }
 
+const sourceDocCache = new Map();
 function buildSourceDoc(html, flags) {
   const fl = flags || {};
   const key = html + '\u0001' + (fl.unlockHeight ? 'h' : '') + (fl.expandAll ? 'e' : '');

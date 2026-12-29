@@ -474,7 +474,7 @@ try{if(!window.$){var jr=hostCall('__sdJquery',[]);if(jr.ok&&jr.v){window.jQuery
 try{if(!window._){var lr=hostCall('__sdLodash',[]);if(lr.ok&&lr.v){window._=lr.v;}}}catch(e){}
 var evStops=[];
 function stopEvents(){for(var i=0;i<evStops.length;i++){try{evStops[i]&&evStops[i].stop&&evStops[i].stop();}catch(e){}}evStops=[];}
-window.addEventListener('pagehide',stopEvents);window.addEventListener('unload',stopEvents);
+window.addEventListener('pagehide',stopEvents);
 function msgs(){var S=live();return Array.isArray(S.messages)?S.messages:[];}
 function chatLen(){var S=live();return Number(S.chatLen||0)||msgs().length;}
 function byId(id){var a=msgs();for(var i=0;i<a.length;i++){if(a[i].message_id===id)return a[i];}return null;}
