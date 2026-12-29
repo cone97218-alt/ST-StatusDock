@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.12 | 通用状态栏侧边栏 | built 2026-12-29T18:41:12.224Z */
+/*! ST-StatusDock v0.10.13 | 通用状态栏侧边栏 | built 2026-12-29T18:43:04.940Z */
 (function () {
 'use strict';
-const VERSION = "0.10.12";
+const VERSION = "0.10.13";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -343,6 +343,35 @@ function buildSnapshot() {
     charName: String(ctx.name1 || ''),
     userName: String(ctx.name2 || ''),
   };
+}
+
+/* 构造「往前某一楼（该楼当前 swipe）」的快照：最新楼正在生成/没有状态栏时回退显示最近一楼的状态栏 */
+function makeFloorSnapshot(base, floorId) {
+  try {
+    const ctx = getCtx();
+    const chatArr = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
+    const m = chatArr[floorId];
+    if (!m || m.is_user || m.is_system) return null;
+    const sid = Number(m.swipe_id || 0);
+    let vars = {};
+    if (Array.isArray(m.variables)) vars = m.variables[sid] || {};
+    else if (m.variables && typeof m.variables === 'object') vars = m.variables;
+    const raw = String(m.mes != null ? m.mes : '');
+    const swipes = Array.isArray(m.swipes) && m.swipes.length ? m.swipes.map((x) => String(x == null ? '' : x)) : [raw];
+    let all;
+    if (base.usesMsgVars) all = Object.assign(stripMvuMirror(base.all), vars);
+    else all = Object.assign({}, base.all, vars);
+    const messages = base.messages.map((x) => {
+      if (x.message_id !== floorId) return x;
+      const nm = Object.assign({}, x);
+      nm.message = raw;
+      nm.swipe_id = sid;
+      nm.data = vars;
+      if (Array.isArray(x.swipes_data)) { const sd = x.swipes_data.slice(); sd[sid] = vars; nm.swipes_data = sd; }
+      return nm;
+    });
+    return Object.assign({}, base, { currentId: floorId, swipeId: sid, raw: raw, swipes: swipes, latest: vars, all: all, messages: messages });
+  } catch (e) { return null; }
 }
 
 /* 构造「同一楼另一条 swipe」的快照，用于后台预热下一条 swipe 的状态栏 iframe */
@@ -2193,6 +2222,7 @@ const DOCK_CSS = `
 #st-status-dock-pane .st-sd-frame { display: block; width: 100%; border: 0; background: transparent; }
 #st-status-dock-pane .st-sd-frame.st-sd-warm { position: absolute; left: 0; top: 0; width: 100%; visibility: hidden; pointer-events: none; z-index: -1; }
 #st-status-dock-pane .st-sd-empty-hint { padding: 16px 14px; font-size: 13px; line-height: 1.7; color: var(--sd-fg, #ddd); opacity: .9; }
+#st-status-dock-pane .st-sd-floor-note { flex: 0 0 auto; padding: 2px 14px 6px; font-size: 11.5px; line-height: 1.5; letter-spacing: .3px; color: var(--sd-fg, #ddd); opacity: .62; }
 `;
 
 /* 主题变量原本只挂在侧边标签 / 面板上；这里额外挂一份到任意 [data-sd-theme] 元素，
@@ -2852,6 +2882,22 @@ function prewarmNeighbor(item, cand, snapshot, flags, flagsKey) {
   item.warm = { sig: sigK, html: htmlK, frame: frame };
 }
 
+function setFloorNote(text) {
+  const stack = dockState.stack;
+  if (!stack) return;
+  let el = stack.querySelector('.st-sd-floor-note');
+  if (!text) {
+    if (el) el.remove();
+    return;
+  }
+  if (!el) {
+    el = hostDoc.createElement('div');
+    el.className = 'st-sd-floor-note';
+    stack.insertBefore(el, stack.firstChild);
+  }
+  if (el.textContent !== text) el.textContent = text;
+}
+
 function renderDock() {
   return withCtxMemo(renderDockCore);
 }
@@ -2892,23 +2938,45 @@ function renderDockCore() {
   } catch (e) {
     snapshot = {};
   }
-  dockState.liveState = snapshot;
   const dockFlags = { expandAll: !!settings.expandAll, unlockHeight: !!settings.unlockHeight };
   const flagsKey = (dockFlags.expandAll ? 'e' : '') + (dockFlags.unlockHeight ? 'h' : '');
-  // 状态签名只哈希真正影响渲染的东西（当前楼层 / swipe / 正文 / 变量），不序列化整份消息列表
-  const snapSig = computeSnapSig(snapshot);
 
   // 先算出所有来源的 HTML：当前 swipe 没有命中占位符的来源直接不显示（不出提示、不占位）
-  const visible = [];
-  selected.forEach((cand) => {
-    let html = '';
-    try {
-      html = renderSourceHtml(cand, snapshot);
-    } catch (e) {
-      html = '';
+  const collectVisible = (snap) => {
+    const list = [];
+    selected.forEach((cand) => {
+      let html = '';
+      try {
+        html = renderSourceHtml(cand, snap);
+      } catch (e) {
+        html = '';
+      }
+      if (html) list.push({ cand: cand, html: html });
+    });
+    return list;
+  };
+  let visible = collectVisible(snapshot);
+  let floorFallback = false;
+  // 最新这一楼没有状态栏（正在生成 / 普通回复）：回退去找最近一楼有状态栏的，把那一楼的状态栏显示出来
+  if (!visible.length) {
+    let minFloor = 0;
+    try { if (snapshot.messages && snapshot.messages.length) minFloor = snapshot.messages[0].message_id; } catch (e) {}
+    const from = Math.max(minFloor, Number(snapshot.currentId || 0) - 14);
+    for (let fid = Number(snapshot.currentId || 0) - 1; fid >= from; fid--) {
+      const fs = makeFloorSnapshot(snapshot, fid);
+      if (!fs) continue;
+      if (!fs.raw) continue;
+      const v2 = collectVisible(fs);
+      if (v2.length) {
+        snapshot = fs;
+        visible = v2;
+        floorFallback = true;
+        break;
+      }
     }
-    if (html) visible.push({ cand: cand, html: html });
-  });
+  }
+  dockState.liveState = snapshot;
+  const snapSig = computeSnapSig(snapshot);
   const visibleNames = visible.map((v) => v.cand.name);
   Object.keys(dockState.items).forEach((n) => {
     if (visibleNames.indexOf(n) < 0) removeItem(n);
@@ -2918,9 +2986,11 @@ function renderDockCore() {
   syncTabs(visibleNames);
   // 当前 swipe 没有任何可显示的状态栏：不要留着空的透明面板/遮罩挡住酒馆，直接收起
   if (!visible.length) {
+    setFloorNote('');
     if (dockState.open) closeDock();
     return;
   }
+  setFloorNote(floorFallback ? ('当前楼暂无状态栏 · 显示第 ' + (Number(snapshot.currentId || 0) + 1) + ' 楼') : '');
 
   visible.forEach((v) => {
     const cand = v.cand;

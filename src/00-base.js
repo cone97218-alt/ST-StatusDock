@@ -339,6 +339,35 @@ function buildSnapshot() {
   };
 }
 
+/* 构造「往前某一楼（该楼当前 swipe）」的快照：最新楼正在生成/没有状态栏时回退显示最近一楼的状态栏 */
+function makeFloorSnapshot(base, floorId) {
+  try {
+    const ctx = getCtx();
+    const chatArr = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
+    const m = chatArr[floorId];
+    if (!m || m.is_user || m.is_system) return null;
+    const sid = Number(m.swipe_id || 0);
+    let vars = {};
+    if (Array.isArray(m.variables)) vars = m.variables[sid] || {};
+    else if (m.variables && typeof m.variables === 'object') vars = m.variables;
+    const raw = String(m.mes != null ? m.mes : '');
+    const swipes = Array.isArray(m.swipes) && m.swipes.length ? m.swipes.map((x) => String(x == null ? '' : x)) : [raw];
+    let all;
+    if (base.usesMsgVars) all = Object.assign(stripMvuMirror(base.all), vars);
+    else all = Object.assign({}, base.all, vars);
+    const messages = base.messages.map((x) => {
+      if (x.message_id !== floorId) return x;
+      const nm = Object.assign({}, x);
+      nm.message = raw;
+      nm.swipe_id = sid;
+      nm.data = vars;
+      if (Array.isArray(x.swipes_data)) { const sd = x.swipes_data.slice(); sd[sid] = vars; nm.swipes_data = sd; }
+      return nm;
+    });
+    return Object.assign({}, base, { currentId: floorId, swipeId: sid, raw: raw, swipes: swipes, latest: vars, all: all, messages: messages });
+  } catch (e) { return null; }
+}
+
 /* 构造「同一楼另一条 swipe」的快照，用于后台预热下一条 swipe 的状态栏 iframe */
 function makeSwipeSnapshot(base, k) {
   try {
