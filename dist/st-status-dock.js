@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.5 | 通用状态栏侧边栏 | built 2026-12-29T17:45:21.807Z */
+/*! ST-StatusDock v0.10.6 | 通用状态栏侧边栏 | built 2026-12-29T17:58:33.906Z */
 (function () {
 'use strict';
-const VERSION = "0.10.5";
+const VERSION = "0.10.6";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -460,6 +460,19 @@ var ds=document.querySelectorAll('details:not([open])');for(var i=0;i<ds.length;
 var ae=document.querySelectorAll('[aria-expanded="false"]');for(var j=0;j<ae.length;j++){try{ae[j].click();}catch(e){}}
 }catch(e){}}
 if(FLAGS.expandAll){try{if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',autoExpand,{once:true});}else{autoExpand();}setTimeout(autoExpand,260);}catch(e){}}
+function unlockHeights(){try{
+if(!document.body)return;
+var all=document.body.querySelectorAll('*');
+for(var i=0;i<all.length;i++){var el=all[i];var tag=el.tagName;
+if(tag==='SCRIPT'||tag==='STYLE'||tag==='LINK'||tag==='BR'||tag==='HR'||tag==='CANVAS'||tag==='SVG'||tag==='IMG'||tag==='VIDEO'||tag==='IFRAME'||tag==='INPUT'||tag==='TEXTAREA'||tag==='SELECT'||tag==='OPTION')continue;
+var cs=window.getComputedStyle(el);if(!cs)continue;
+var oy=cs.overflowY,mh=cs.maxHeight;
+var clipped=el.scrollHeight>el.clientHeight+2;
+if((mh&&mh!=='none')||oy==='auto'||oy==='scroll'||(oy==='hidden'&&clipped)||clipped){
+el.style.setProperty('height','auto','important');el.style.setProperty('max-height','none','important');el.style.setProperty('min-height','0','important');el.style.setProperty('overflow','visible','important');}
+}
+}catch(e){}}
+if(FLAGS.unlockHeight){try{var runUnlock=function(){try{window.requestAnimationFrame(unlockHeights);}catch(e){unlockHeights();}};if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',runUnlock,{once:true});}else{runUnlock();}setTimeout(unlockHeights,300);}catch(e){}}
 window.SillyTavern={getContext:function(){var r=hostCall('__stContext',[]);if(r.ok&&r.v)return r.v;var S=live();return {name1:S.charName||"",name2:S.userName||"",chat:msgs().map(function(m){return {name:m.name,is_user:m.role==="user",is_system:m.role==="system",mes:m.message};})};}};
 })();`;
   return '<script>' + shim + '<\/script>';
@@ -1049,7 +1062,7 @@ function buildSourceDoc(html, flags) {
   const key = html + '\u0001' + (fl.unlockHeight ? 'h' : '') + (fl.expandAll ? 'e' : '');
   let doc = sourceDocCache.get(key);
   if (doc) return doc;
-  const shim = buildBridgeShim({ expandAll: !!fl.expandAll });
+  const shim = buildBridgeShim({ expandAll: !!fl.expandAll, unlockHeight: !!fl.unlockHeight });
   let baseCss = '<style>html,body{margin:0!important;padding:0!important;background:transparent!important;}html{overflow-x:hidden!important;}body{padding:0 2px 4px!important;box-sizing:border-box!important;}';
   if (fl.unlockHeight) {
     baseCss += 'html,body{height:auto!important;min-height:0!important;max-height:none!important;}body{overflow:visible!important;}body > *{height:auto!important;min-height:0!important;max-height:none!important;overflow:visible!important;}';
@@ -1060,6 +1073,12 @@ function buildSourceDoc(html, flags) {
     else doc = baseCss + shim + html;
   } else {
     doc = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + baseCss + shim + '</head><body>' + html + '</body></html>';
+  }
+  if (fl.unlockHeight) {
+    // 解锁样式放到文档最末尾，压过状态栏自身后出现的 !important 规则
+    const unlockTail = '<style>html,body{height:auto!important;min-height:0!important;max-height:none!important;overflow:visible!important;}</style>';
+    const bi = doc.lastIndexOf('</body>');
+    doc = bi >= 0 ? doc.slice(0, bi) + unlockTail + doc.slice(bi) : doc + unlockTail;
   }
   if (sourceDocCache.size > 8) sourceDocCache.clear();
   sourceDocCache.set(key, doc);

@@ -352,7 +352,7 @@ function buildSourceDoc(html, flags) {
   const key = html + '\u0001' + (fl.unlockHeight ? 'h' : '') + (fl.expandAll ? 'e' : '');
   let doc = sourceDocCache.get(key);
   if (doc) return doc;
-  const shim = buildBridgeShim({ expandAll: !!fl.expandAll });
+  const shim = buildBridgeShim({ expandAll: !!fl.expandAll, unlockHeight: !!fl.unlockHeight });
   let baseCss = '<style>html,body{margin:0!important;padding:0!important;background:transparent!important;}html{overflow-x:hidden!important;}body{padding:0 2px 4px!important;box-sizing:border-box!important;}';
   if (fl.unlockHeight) {
     baseCss += 'html,body{height:auto!important;min-height:0!important;max-height:none!important;}body{overflow:visible!important;}body > *{height:auto!important;min-height:0!important;max-height:none!important;overflow:visible!important;}';
@@ -363,6 +363,12 @@ function buildSourceDoc(html, flags) {
     else doc = baseCss + shim + html;
   } else {
     doc = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + baseCss + shim + '</head><body>' + html + '</body></html>';
+  }
+  if (fl.unlockHeight) {
+    // 解锁样式放到文档最末尾，压过状态栏自身后出现的 !important 规则
+    const unlockTail = '<style>html,body{height:auto!important;min-height:0!important;max-height:none!important;overflow:visible!important;}</style>';
+    const bi = doc.lastIndexOf('</body>');
+    doc = bi >= 0 ? doc.slice(0, bi) + unlockTail + doc.slice(bi) : doc + unlockTail;
   }
   if (sourceDocCache.size > 8) sourceDocCache.clear();
   sourceDocCache.set(key, doc);
