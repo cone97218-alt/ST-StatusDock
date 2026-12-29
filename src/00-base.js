@@ -335,6 +335,7 @@ function buildSnapshot() {
 /* ---- 宿主（酒馆助手脚本 iframe）真实 API 直通：面板 iframe 与宿主同源，可以直接同步调用 ---- */
 const SD_API_NAMES = ['getVariables','getAllVariables','replaceVariables','updateVariablesWith','insertOrAssignVariables','insertVariables','deleteVariable','getChatMessages','setChatMessages','setChatMessage','createChatMessages','deleteChatMessages','rotateChatMessages','getLorebookEntries','getLorebookEntry','createLorebookEntries','deleteLorebookEntries','setLorebookEntries','updateLorebookEntriesWith','replaceLorebookEntries','getLorebooks','getLorebook','getLorebookSettings','setLorebookSettings','getWorldbook','getWorldbookNames','getCharWorldbookNames','getGlobalWorldbookNames','getChatWorldbookName','getCharLorebooks','getGlobalLorebooks','getCharacterLorebooks','getChatLorebookName','updateWorldbookWith','replaceWorldbook','createWorldbook','deleteWorldbook','getCharacter','getCharacters','getCharacterNames','getCurrentCharacterName','getCurrentCharacterId','getPreset','getPresetNames','getTavernRegexes','formatAsTavernRegexedString','substitudeMacros','substituteParams','triggerSlash','generate','generateRaw','getButtonEvent','injectPrompts','uninjectPrompts','getScriptId','getIframeName','eventEmit','getLorebookEntries','getWorldbookEntries','setWorldbookEntries','updateWorldbookWith','getChatMessages','getVariables'];
 const SD_MUTATING = {replaceVariables:1,updateVariablesWith:1,insertOrAssignVariables:1,insertVariables:1,deleteVariable:1,setChatMessages:1,setChatMessage:1,createChatMessages:1,deleteChatMessages:1,rotateChatMessages:1,replaceMvuData:1,parseMessage:1,createLorebookEntries:1,deleteLorebookEntries:1,setLorebookEntries:1,updateLorebookEntriesWith:1,replaceLorebookEntries:1,updateWorldbookWith:1,replaceWorldbook:1,createWorldbook:1,deleteWorldbook:1,triggerSlash:1,setLorebookSettings:1};
+const SD_SOFT_MUTATING = {replaceVariables:1,updateVariablesWith:1,insertOrAssignVariables:1,insertVariables:1,deleteVariable:1,replaceMvuData:1,parseMessage:1};
 const hostApiCache = {};
 function hostGlobal(name) {
   if (Object.prototype.hasOwnProperty.call(hostApiCache, name)) return hostApiCache[name];
@@ -358,10 +359,14 @@ function callHostApi(name, args) {
   }
   if (typeof fn !== 'function') throw new Error(name + ' 不可用');
   const res = fn.apply(null, a);
+  // 状态栏自己改变量：只把新状态推给现有 iframe（对齐酒馆里点按钮改变量的行为，不重建、不闪）；
+  // 改消息/世界书/斜杠命令等仍然整体刷新
+  const soft = !!SD_SOFT_MUTATING[name];
+  const after = () => { if (soft) scheduleSoftRefresh(60); else scheduleDockRefresh(250); };
   if (res && typeof res.then === 'function') {
-    try { res.then(() => scheduleDockRefresh(250), () => {}); } catch (e) {}
+    try { res.then(after, () => {}); } catch (e) {}
   } else if (SD_MUTATING[name]) {
-    scheduleDockRefresh(250);
+    after();
   }
   return res;
 }
@@ -450,10 +455,18 @@ replaceMvuData:function(data,opt){var S=live();return call("replaceMvuData",[dat
 replaceCurrentMvuData:function(data){var S=live();return window.Mvu.replaceMvuData(data,{type:"message",message_id:S.currentId});}};
 window.toastr={info:function(m,t){call("toast",["info",String(m||"")]).catch(function(){});},success:function(m,t){call("toast",["success",String(m||"")]).catch(function(){});},warning:function(m,t){call("toast",["warning",String(m||"")]).catch(function(){});},error:function(m,t){call("toast",["error",String(m||"")]).catch(function(){});}};
 function autoExpand(){try{
-var ds=document.querySelectorAll('details:not([open])');for(var i=0;i<ds.length;i++){ds[i].open=true;}
-var ae=document.querySelectorAll('[aria-expanded="false"]');for(var j=0;j<ae.length;j++){try{ae[j].click();}catch(e){}}
+var list=[];
+var ds=document.querySelectorAll('details:not([open])');for(var i=0;i<ds.length;i++)list.push(ds[i]);
+var ae=document.querySelectorAll('[aria-expanded="false"]');for(var j=0;j<ae.length;j++)list.push(ae[j]);
+for(var k=0;k<list.length;k++){
+var el=list[k];var skip=false;
+for(var p=el.parentElement;p&&p!==document.body;p=p.parentElement){if(p.__sdAutoExpanded){skip=true;break;}}
+if(skip)continue;
+el.__sdAutoExpanded=true;
+try{if(el.tagName==='DETAILS'){el.open=true;}else{el.click();}}catch(e){}
+}
 }catch(e){}}
-if(FLAGS.expandAll){try{if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',autoExpand,{once:true});}else{autoExpand();}setTimeout(autoExpand,260);}catch(e){}}
+if(FLAGS.expandAll){try{if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',autoExpand,{once:true});}else{autoExpand();}}catch(e){}}
 function unlockHeights(){try{
 if(!document.body)return;
 var all=document.body.querySelectorAll('*');
@@ -493,6 +506,7 @@ function installCallBridge() {
     };
     // 状态栏里改完变量/消息后：尽快用新数据重建面板（新快照 → 签名变化 → iframe 用新变量重新渲染）
     const afterWrite = () => scheduleDockRefresh(200);
+    const afterSoftWrite = () => scheduleSoftRefresh(60);
     try {
       if (method === 'triggerSlash') {
         if (typeof triggerSlash !== 'function') return reply(false, 'triggerSlash 不可用');
@@ -524,7 +538,7 @@ function installCallBridge() {
         const opt = args[1] && typeof args[1] === 'object' ? args[1] : { type: 'chat' };
         Promise.resolve(fn(args[0] || (method === 'deleteVariable' ? '' : {}), opt)).then((res) => {
           reply(true, res === undefined ? true : res);
-          afterWrite();
+          afterSoftWrite();
         }, (err) => reply(false, (err && err.message) || err));
         return;
       }
@@ -537,7 +551,7 @@ function installCallBridge() {
         if (!fn) return reply(false, 'Mvu.parseMessage 不可用');
         Promise.resolve(fn(String(args[0] || ''), args[1] || {})).then((res) => {
           reply(true, res);
-          if (res) afterWrite();
+          if (res) afterSoftWrite();
         }, (err) => reply(false, (err && err.message) || err));
         return;
       }
@@ -556,7 +570,7 @@ function installCallBridge() {
         if (!fn) return reply(false, 'Mvu.replaceMvuData 不可用');
         Promise.resolve(fn(addr, data)).then(() => {
           reply(true, true);
-          afterWrite();
+          afterSoftWrite();
         }, (err) => reply(false, (err && err.message) || err));
         return;
       }

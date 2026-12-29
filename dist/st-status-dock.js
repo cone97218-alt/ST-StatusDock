@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.6 | 通用状态栏侧边栏 | built 2026-12-29T17:58:33.906Z */
+/*! ST-StatusDock v0.10.7 | 通用状态栏侧边栏 | built 2026-12-29T18:07:07.289Z */
 (function () {
 'use strict';
-const VERSION = "0.10.6";
+const VERSION = "0.10.7";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -341,6 +341,7 @@ function buildSnapshot() {
 /* ---- 宿主（酒馆助手脚本 iframe）真实 API 直通：面板 iframe 与宿主同源，可以直接同步调用 ---- */
 const SD_API_NAMES = ['getVariables','getAllVariables','replaceVariables','updateVariablesWith','insertOrAssignVariables','insertVariables','deleteVariable','getChatMessages','setChatMessages','setChatMessage','createChatMessages','deleteChatMessages','rotateChatMessages','getLorebookEntries','getLorebookEntry','createLorebookEntries','deleteLorebookEntries','setLorebookEntries','updateLorebookEntriesWith','replaceLorebookEntries','getLorebooks','getLorebook','getLorebookSettings','setLorebookSettings','getWorldbook','getWorldbookNames','getCharWorldbookNames','getGlobalWorldbookNames','getChatWorldbookName','getCharLorebooks','getGlobalLorebooks','getCharacterLorebooks','getChatLorebookName','updateWorldbookWith','replaceWorldbook','createWorldbook','deleteWorldbook','getCharacter','getCharacters','getCharacterNames','getCurrentCharacterName','getCurrentCharacterId','getPreset','getPresetNames','getTavernRegexes','formatAsTavernRegexedString','substitudeMacros','substituteParams','triggerSlash','generate','generateRaw','getButtonEvent','injectPrompts','uninjectPrompts','getScriptId','getIframeName','eventEmit','getLorebookEntries','getWorldbookEntries','setWorldbookEntries','updateWorldbookWith','getChatMessages','getVariables'];
 const SD_MUTATING = {replaceVariables:1,updateVariablesWith:1,insertOrAssignVariables:1,insertVariables:1,deleteVariable:1,setChatMessages:1,setChatMessage:1,createChatMessages:1,deleteChatMessages:1,rotateChatMessages:1,replaceMvuData:1,parseMessage:1,createLorebookEntries:1,deleteLorebookEntries:1,setLorebookEntries:1,updateLorebookEntriesWith:1,replaceLorebookEntries:1,updateWorldbookWith:1,replaceWorldbook:1,createWorldbook:1,deleteWorldbook:1,triggerSlash:1,setLorebookSettings:1};
+const SD_SOFT_MUTATING = {replaceVariables:1,updateVariablesWith:1,insertOrAssignVariables:1,insertVariables:1,deleteVariable:1,replaceMvuData:1,parseMessage:1};
 const hostApiCache = {};
 function hostGlobal(name) {
   if (Object.prototype.hasOwnProperty.call(hostApiCache, name)) return hostApiCache[name];
@@ -364,10 +365,14 @@ function callHostApi(name, args) {
   }
   if (typeof fn !== 'function') throw new Error(name + ' 不可用');
   const res = fn.apply(null, a);
+  // 状态栏自己改变量：只把新状态推给现有 iframe（对齐酒馆里点按钮改变量的行为，不重建、不闪）；
+  // 改消息/世界书/斜杠命令等仍然整体刷新
+  const soft = !!SD_SOFT_MUTATING[name];
+  const after = () => { if (soft) scheduleSoftRefresh(60); else scheduleDockRefresh(250); };
   if (res && typeof res.then === 'function') {
-    try { res.then(() => scheduleDockRefresh(250), () => {}); } catch (e) {}
+    try { res.then(after, () => {}); } catch (e) {}
   } else if (SD_MUTATING[name]) {
-    scheduleDockRefresh(250);
+    after();
   }
   return res;
 }
@@ -456,10 +461,18 @@ replaceMvuData:function(data,opt){var S=live();return call("replaceMvuData",[dat
 replaceCurrentMvuData:function(data){var S=live();return window.Mvu.replaceMvuData(data,{type:"message",message_id:S.currentId});}};
 window.toastr={info:function(m,t){call("toast",["info",String(m||"")]).catch(function(){});},success:function(m,t){call("toast",["success",String(m||"")]).catch(function(){});},warning:function(m,t){call("toast",["warning",String(m||"")]).catch(function(){});},error:function(m,t){call("toast",["error",String(m||"")]).catch(function(){});}};
 function autoExpand(){try{
-var ds=document.querySelectorAll('details:not([open])');for(var i=0;i<ds.length;i++){ds[i].open=true;}
-var ae=document.querySelectorAll('[aria-expanded="false"]');for(var j=0;j<ae.length;j++){try{ae[j].click();}catch(e){}}
+var list=[];
+var ds=document.querySelectorAll('details:not([open])');for(var i=0;i<ds.length;i++)list.push(ds[i]);
+var ae=document.querySelectorAll('[aria-expanded="false"]');for(var j=0;j<ae.length;j++)list.push(ae[j]);
+for(var k=0;k<list.length;k++){
+var el=list[k];var skip=false;
+for(var p=el.parentElement;p&&p!==document.body;p=p.parentElement){if(p.__sdAutoExpanded){skip=true;break;}}
+if(skip)continue;
+el.__sdAutoExpanded=true;
+try{if(el.tagName==='DETAILS'){el.open=true;}else{el.click();}}catch(e){}
+}
 }catch(e){}}
-if(FLAGS.expandAll){try{if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',autoExpand,{once:true});}else{autoExpand();}setTimeout(autoExpand,260);}catch(e){}}
+if(FLAGS.expandAll){try{if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',autoExpand,{once:true});}else{autoExpand();}}catch(e){}}
 function unlockHeights(){try{
 if(!document.body)return;
 var all=document.body.querySelectorAll('*');
@@ -499,6 +512,7 @@ function installCallBridge() {
     };
     // 状态栏里改完变量/消息后：尽快用新数据重建面板（新快照 → 签名变化 → iframe 用新变量重新渲染）
     const afterWrite = () => scheduleDockRefresh(200);
+    const afterSoftWrite = () => scheduleSoftRefresh(60);
     try {
       if (method === 'triggerSlash') {
         if (typeof triggerSlash !== 'function') return reply(false, 'triggerSlash 不可用');
@@ -530,7 +544,7 @@ function installCallBridge() {
         const opt = args[1] && typeof args[1] === 'object' ? args[1] : { type: 'chat' };
         Promise.resolve(fn(args[0] || (method === 'deleteVariable' ? '' : {}), opt)).then((res) => {
           reply(true, res === undefined ? true : res);
-          afterWrite();
+          afterSoftWrite();
         }, (err) => reply(false, (err && err.message) || err));
         return;
       }
@@ -543,7 +557,7 @@ function installCallBridge() {
         if (!fn) return reply(false, 'Mvu.parseMessage 不可用');
         Promise.resolve(fn(String(args[0] || ''), args[1] || {})).then((res) => {
           reply(true, res);
-          if (res) afterWrite();
+          if (res) afterSoftWrite();
         }, (err) => reply(false, (err && err.message) || err));
         return;
       }
@@ -562,7 +576,7 @@ function installCallBridge() {
         if (!fn) return reply(false, 'Mvu.replaceMvuData 不可用');
         Promise.resolve(fn(addr, data)).then(() => {
           reply(true, true);
-          afterWrite();
+          afterSoftWrite();
         }, (err) => reply(false, (err && err.message) || err));
         return;
       }
@@ -1279,11 +1293,11 @@ const PANEL_CSS = `
 #st-status-dock-panel .st-sd-chev { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; color: var(--p-chev); transition: transform .26s cubic-bezier(.22,.61,.36,1); }
 #st-status-dock-panel .st-sd-chev svg { width: 14px; height: 14px; display: block; }
 #st-status-dock-panel .st-sd-sec.folded .st-sd-chev { transform: rotate(-90deg); }
-#st-status-dock-panel .st-sd-sec-body { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .28s cubic-bezier(.22,.61,.36,1); }
+#st-status-dock-panel .st-sd-sec-body { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .22s cubic-bezier(.22,.61,.36,1); contain: layout paint; }
 #st-status-dock-panel .st-sd-sec-inner { min-height: 0; overflow: hidden; visibility: visible; transition: visibility 0s linear 0s; }
 #st-status-dock-panel .st-sd-sec-inner > :first-child { margin-top: 8px; }
 #st-status-dock-panel .st-sd-sec.folded .st-sd-sec-body { grid-template-rows: 0fr; }
-#st-status-dock-panel .st-sd-sec.folded .st-sd-sec-inner { visibility: hidden; pointer-events: none; transition: visibility 0s linear .28s; }
+#st-status-dock-panel .st-sd-sec.folded .st-sd-sec-inner { visibility: hidden; pointer-events: none; transition: visibility 0s linear .22s; }
 #st-status-dock-panel .st-sd-dot { flex: 0 0 6px; width: 6px; height: 6px; transform: rotate(45deg); background: linear-gradient(135deg, var(--p-dot-a), var(--p-dot-b)); box-shadow: 0 0 7px var(--p-dot-sh); }
 #st-status-dock-panel .st-sd-chip { font-family: system-ui,-apple-system,"PingFang SC",sans-serif; padding: 1px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600; letter-spacing: .3px; color: var(--p-chip-fg); background: var(--p-chip-bg); border: 1px solid var(--p-chip-bd); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 172px; }
 #st-status-dock-panel .st-sd-chip.muted { color: var(--p-chipm-fg); background: var(--p-chipm-bg); border-color: var(--p-chipm-bd); }
@@ -2132,6 +2146,8 @@ const dockState = {
   liveState: null,
   dirty: true,
   opening: false,
+  hasSources: null,
+  softTimer: 0,
   lastEmptyToast: 0,
   tabPos: null,
   lastDockSide: 'left',
@@ -2499,7 +2515,8 @@ function syncDockUi() {
     dockState.scrim.classList.toggle('st-sd-plain', dock);
   }
   if (dockState.tab) {
-    const hasSources = enabled ? selectedCandidates().length > 0 : false;
+    if (enabled && dockState.hasSources === null) dockState.hasSources = selectedCandidates().length > 0;
+    const hasSources = enabled ? !!dockState.hasSources : false;
     dockState.tab.classList.toggle('show', enabled && dock && !open && hasSources);
   }
   updateTabSide();
@@ -2679,6 +2696,7 @@ function renderDock() {
   if (!stack) return;
   dockState.dirty = false;
   const selected = settings.enabled ? selectedCandidates() : [];
+  dockState.hasSources = selected.length > 0;
   const names = selected.map((c) => c.name);
   Object.keys(dockState.items).forEach((n) => {
     if (names.indexOf(n) < 0) removeItem(n);
@@ -2773,6 +2791,31 @@ function renderDock() {
       createFrame(item, doc, true);
     }
   });
+}
+
+/* 状态栏自己改变量后的轻量刷新：只把新状态对象推给现有 iframe，不重建 iframe（不闪、不重排） */
+function scheduleSoftRefresh(delay) {
+  if (disposed) return;
+  if (dockState.softTimer) clearLater(dockState.softTimer);
+  dockState.softTimer = later(() => {
+    dockState.softTimer = 0;
+    if (!settings.enabled || !dockState.open) return;
+    try {
+      const snapshot = buildSnapshot();
+      dockState.liveState = snapshot;
+      let sig = '';
+      try { sig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.raw, snapshot.latest, snapshot.chat, snapshot.globals])); } catch (e) {}
+      Object.keys(dockState.items).forEach((n) => {
+        const it = dockState.items[n];
+        if (!it) return;
+        try { if (it.frame && it.frame.contentWindow) it.frame.contentWindow.__sdState = snapshot; } catch (e) {}
+        // 同步签名：避免下一次外部事件把这次自己写入当成变化再重建一遍
+        if (sig && it.sig && it.sig.indexOf('|') > 0 && isDynamicHtml(it.html)) {
+          it.sig = sig + it.sig.slice(it.sig.lastIndexOf('|'));
+        }
+      });
+    } catch (e) {}
+  }, typeof delay === 'number' ? delay : 60);
 }
 
 function scheduleDockRefresh(delay) {

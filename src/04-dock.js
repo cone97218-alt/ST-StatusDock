@@ -107,6 +107,8 @@ const dockState = {
   liveState: null,
   dirty: true,
   opening: false,
+  hasSources: null,
+  softTimer: 0,
   lastEmptyToast: 0,
   tabPos: null,
   lastDockSide: 'left',
@@ -474,7 +476,8 @@ function syncDockUi() {
     dockState.scrim.classList.toggle('st-sd-plain', dock);
   }
   if (dockState.tab) {
-    const hasSources = enabled ? selectedCandidates().length > 0 : false;
+    if (enabled && dockState.hasSources === null) dockState.hasSources = selectedCandidates().length > 0;
+    const hasSources = enabled ? !!dockState.hasSources : false;
     dockState.tab.classList.toggle('show', enabled && dock && !open && hasSources);
   }
   updateTabSide();
@@ -654,6 +657,7 @@ function renderDock() {
   if (!stack) return;
   dockState.dirty = false;
   const selected = settings.enabled ? selectedCandidates() : [];
+  dockState.hasSources = selected.length > 0;
   const names = selected.map((c) => c.name);
   Object.keys(dockState.items).forEach((n) => {
     if (names.indexOf(n) < 0) removeItem(n);
@@ -748,6 +752,31 @@ function renderDock() {
       createFrame(item, doc, true);
     }
   });
+}
+
+/* 状态栏自己改变量后的轻量刷新：只把新状态对象推给现有 iframe，不重建 iframe（不闪、不重排） */
+function scheduleSoftRefresh(delay) {
+  if (disposed) return;
+  if (dockState.softTimer) clearLater(dockState.softTimer);
+  dockState.softTimer = later(() => {
+    dockState.softTimer = 0;
+    if (!settings.enabled || !dockState.open) return;
+    try {
+      const snapshot = buildSnapshot();
+      dockState.liveState = snapshot;
+      let sig = '';
+      try { sig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.raw, snapshot.latest, snapshot.chat, snapshot.globals])); } catch (e) {}
+      Object.keys(dockState.items).forEach((n) => {
+        const it = dockState.items[n];
+        if (!it) return;
+        try { if (it.frame && it.frame.contentWindow) it.frame.contentWindow.__sdState = snapshot; } catch (e) {}
+        // 同步签名：避免下一次外部事件把这次自己写入当成变化再重建一遍
+        if (sig && it.sig && it.sig.indexOf('|') > 0 && isDynamicHtml(it.html)) {
+          it.sig = sig + it.sig.slice(it.sig.lastIndexOf('|'));
+        }
+      });
+    } catch (e) {}
+  }, typeof delay === 'number' ? delay : 60);
 }
 
 function scheduleDockRefresh(delay) {

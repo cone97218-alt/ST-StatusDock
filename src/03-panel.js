@@ -175,11 +175,11 @@ const PANEL_CSS = `
 #st-status-dock-panel .st-sd-chev { display: inline-flex; align-items: center; justify-content: center; width: 22px; height: 22px; color: var(--p-chev); transition: transform .26s cubic-bezier(.22,.61,.36,1); }
 #st-status-dock-panel .st-sd-chev svg { width: 14px; height: 14px; display: block; }
 #st-status-dock-panel .st-sd-sec.folded .st-sd-chev { transform: rotate(-90deg); }
-#st-status-dock-panel .st-sd-sec-body { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .28s cubic-bezier(.22,.61,.36,1); }
+#st-status-dock-panel .st-sd-sec-body { display: grid; grid-template-rows: 1fr; transition: grid-template-rows .22s cubic-bezier(.22,.61,.36,1); contain: layout paint; }
 #st-status-dock-panel .st-sd-sec-inner { min-height: 0; overflow: hidden; visibility: visible; transition: visibility 0s linear 0s; }
 #st-status-dock-panel .st-sd-sec-inner > :first-child { margin-top: 8px; }
 #st-status-dock-panel .st-sd-sec.folded .st-sd-sec-body { grid-template-rows: 0fr; }
-#st-status-dock-panel .st-sd-sec.folded .st-sd-sec-inner { visibility: hidden; pointer-events: none; transition: visibility 0s linear .28s; }
+#st-status-dock-panel .st-sd-sec.folded .st-sd-sec-inner { visibility: hidden; pointer-events: none; transition: visibility 0s linear .22s; }
 #st-status-dock-panel .st-sd-dot { flex: 0 0 6px; width: 6px; height: 6px; transform: rotate(45deg); background: linear-gradient(135deg, var(--p-dot-a), var(--p-dot-b)); box-shadow: 0 0 7px var(--p-dot-sh); }
 #st-status-dock-panel .st-sd-chip { font-family: system-ui,-apple-system,"PingFang SC",sans-serif; padding: 1px 8px; border-radius: 999px; font-size: 10.5px; font-weight: 600; letter-spacing: .3px; color: var(--p-chip-fg); background: var(--p-chip-bg); border: 1px solid var(--p-chip-bd); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 172px; }
 #st-status-dock-panel .st-sd-chip.muted { color: var(--p-chipm-fg); background: var(--p-chipm-bg); border-color: var(--p-chipm-bd); }
