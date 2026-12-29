@@ -307,7 +307,7 @@ function expandReplace(tpl, match) {
 function getCompiledTemplate(cand, tpl) {
   let c = cand.__sdComp;
   if (c && c.tpl === tpl) return c;
-  const re = /\$(?:\$|&|`|'|\d{1,2})/g;
+  const re = /\$(\$|&|`|'|\d{1,2})/g;
   const parts = [];
   let last = 0;
   let m;

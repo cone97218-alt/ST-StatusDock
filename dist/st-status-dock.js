@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.19 | 通用状态栏侧边栏 | built 2026-12-29T19:08:46.755Z */
+/*! ST-StatusDock v0.10.20 | 通用状态栏侧边栏 | built 2026-12-29T19:15:15.926Z */
 (function () {
 'use strict';
-const VERSION = "0.10.19";
+const VERSION = "0.10.20";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -1133,7 +1133,7 @@ function expandReplace(tpl, match) {
 function getCompiledTemplate(cand, tpl) {
   let c = cand.__sdComp;
   if (c && c.tpl === tpl) return c;
-  const re = /\$(?:\$|&|`|'|\d{1,2})/g;
+  const re = /\$(\$|&|`|'|\d{1,2})/g;
   const parts = [];
   let last = 0;
   let m;
@@ -3095,6 +3095,14 @@ function renderDockCore() {
   setFloorNote(floorFallback ? ('当前楼暂无状态栏 · 显示第 ' + (Number(snapshot.currentId || 0) + 1) + ' 楼') : '');
 
   const visible = activeCand ? [{ cand: activeCand, html: activeHtml }] : [];
+  // 非当前标签页的已缓存 iframe 统一隐藏并丢掉预热帧（否则切标签后上一个标签页还会叠在下面显示）
+  Object.keys(dockState.items).forEach((n) => {
+    const it = dockState.items[n];
+    if (!it) return;
+    const on = n === dockState.active;
+    it.wrap.classList.toggle('st-sd-item-off', !on);
+    if (!on) dropWarm(it);
+  });
   visible.forEach((v) => {
     const cand = v.cand;
     const html = v.html;
