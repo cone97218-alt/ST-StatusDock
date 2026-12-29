@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.11 | 通用状态栏侧边栏 | built 2026-12-29T18:34:56.229Z */
+/*! ST-StatusDock v0.10.12 | 通用状态栏侧边栏 | built 2026-12-29T18:41:12.224Z */
 (function () {
 'use strict';
-const VERSION = "0.10.11";
+const VERSION = "0.10.12";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -2559,6 +2559,7 @@ function syncDockUi() {
   const dock = settings.mode === 'sidebar';
   const full = settings.size === 'fullscreen';
   const hasContent = Object.keys(dockState.items).length > 0;
+  if (dockState.open && !hasContent) dockState.open = false;
   const open = enabled && dockState.open && hasContent;
   const pane = dockState.pane;
   const side = tabDockSide();
@@ -2879,6 +2880,7 @@ function renderDockCore() {
     hint.textContent = settings.enabled
       ? '还没有选择状态栏来源：打开魔法棒菜单 →「状态栏侧边栏」，在设置面板里勾选角色卡的状态栏正则。'
       : '状态栏侧边栏已关闭。';
+    if (dockState.open) closeDock();
     return;
   }
   const oldHint = stack.querySelector('.st-sd-empty-hint');
@@ -2953,17 +2955,21 @@ function renderDockCore() {
         return;
       }
     }
-    const doc = buildSourceDoc(html, dockFlags);
-    if (!doc) return;
-    item.html = html;
-    item.sig = sig;
-    if (!item.frame) createFrame(item, doc, false);
-    else {
-      // 面板刚从关闭状态打开时，旧内容可能已经过期（比如上一楼才有的界面），先藏起来，等新内容就绪再交换
-      if (dockState.opening) { try { item.frame.style.visibility = 'hidden'; } catch (e) {} }
-      createFrame(item, doc, true);
+    try {
+      const doc = buildSourceDoc(html, dockFlags);
+      if (!doc) return;
+      item.html = html;
+      item.sig = sig;
+      if (!item.frame) createFrame(item, doc, false);
+      else {
+        // 面板刚从关闭状态打开时，旧内容可能已经过期（比如上一楼才有的界面），先藏起来，等新内容就绪再交换
+        if (dockState.opening) { try { item.frame.style.visibility = 'hidden'; } catch (e) {} }
+        createFrame(item, doc, true);
+      }
+      schedulePrewarm(item, cand, snapshot, dockFlags, flagsKey);
+    } catch (e) {
+      console.warn('[ST-StatusDock] 渲染来源失败', e);
     }
-    schedulePrewarm(item, cand, snapshot, dockFlags, flagsKey);
   });
 }
 
@@ -3009,9 +3015,17 @@ function scheduleDockRefresh(delay) {
       } catch (e) {
         console.warn('[ST-StatusDock] 刷新状态栏失败', e);
       }
+      // 兜底：任何异常/空内容都不允许留下空面板和遮罩挡住酒馆
+      if (dockState.open && !Object.keys(dockState.items).length) {
+        try { closeDock(); } catch (e) {}
+      }
     } else {
       // 面板没打开时不重建 iframe，等打开时再按最新快照渲染
       dockState.dirty = true;
+      // 兜底：如果视觉上还残留着面板/遮罩（状态不一致），立刻同步收掉
+      if ((dockState.pane && dockState.pane.classList.contains('show')) || (dockState.scrim && dockState.scrim.classList.contains('show'))) {
+        try { syncDockUi(); } catch (e) {}
+      }
     }
     if (panelEl && panelEl.classList.contains('show')) renderSourceList();
   }, typeof delay === 'number' ? delay : 450);
@@ -3064,7 +3078,6 @@ function openDock() {
 }
 
 function closeDock() {
-  if (!dockState.open) return;
   dockState.open = false;
   stopFitTimer();
   syncDockUi();
