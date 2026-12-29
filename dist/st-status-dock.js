@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.22 | 通用状态栏侧边栏 | built 2026-12-29T19:24:46.207Z */
+/*! ST-StatusDock v0.10.23 | 通用状态栏侧边栏 | built 2026-12-29T19:29:41.088Z */
 (function () {
 'use strict';
-const VERSION = "0.10.22";
+const VERSION = "0.10.23";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -450,7 +450,7 @@ function bindFrameApi(frame, stateOverride) {
     const w = frame.contentWindow;
     if (!w) return;
     w.__sdCall = callHostApi;
-    try { Object.defineProperty(w, 'frameElement', { get: function () { return null; }, configurable: true }); } catch (e) {}
+
     w.__sdState = stateOverride || dockState.liveState || null;
     try { if (hostWin.jQuery) { w.jQuery = hostWin.jQuery; w.$ = hostWin.jQuery; } } catch (e) {}
     try { if (hostWin._) w._ = hostWin._; } catch (e) {}
@@ -462,9 +462,6 @@ function bindFrameApi(frame, stateOverride) {
 function buildBridgeShim(flags) {
   const shim = `(function(){
 var FLAGS=${JSON.stringify(flags || {})};
-// 和酒馆助手消息 iframe 的行为对齐：让状态栏脚本拿不到宿主 iframe 元素，
-// 否则卡片会把 <dialog> 弹窗挂到酒馆页面 body 上并 showModal，整屏被模态遮罩盖住（还关不掉）
-try{Object.defineProperty(window,'frameElement',{get:function(){return null;},configurable:true});}catch(e){}
 var EMPTY={messages:[],latest:{},all:{},chat:{},globals:{global:{},character:{},script:{}},currentId:0,lastId:0,latestId:0,chatLen:0,swipeId:0,swipes:[]};
 function live(){var s=window.__sdState;if(s&&typeof s==='object')return s;if(HOST&&HOST.getState){try{var h=HOST.getState();if(h&&typeof h==='object')return h;}catch(e){}}return EMPTY;}
 var HOST=null;try{HOST=(window.parent&&window.parent.__ST_STATUS_DOCK_HOST__)||null;}catch(e){}
@@ -2796,6 +2793,7 @@ function createFrame(item, doc, isSwap) {
       frame.style.width = '';
       frame.style.visibility = '';
       if (old && old.parentNode === item.wrap) {
+        try { cleanupFrameOverlay(old); } catch (e) {}
         try { old.parentNode.removeChild(old); } catch (e) {}
       }
     } else {
@@ -2832,9 +2830,22 @@ function createFrame(item, doc, isSwap) {
   hostWin.setTimeout(poll, 16);
 }
 
+/* 卡片脚本会在酒馆页面 body 上挂全屏遮罩/弹窗（比如汉堡王冠店堂、地图、手机），
+   销毁/替换面板 iframe 前先让它自己收掉，避免遮罩残留 */
+function cleanupFrameOverlay(frame) {
+  if (!frame) return;
+  try {
+    const cw = frame.contentWindow;
+    if (!cw) return;
+    if (typeof cw.activeOverlayClose === 'function') cw.activeOverlayClose();
+  } catch (e) {}
+}
+
 function removeItem(name) {
   const item = dockState.items[name];
   if (!item) return;
+  try { cleanupFrameOverlay(item.frame); } catch (e) {}
+  if (item.warm) { try { cleanupFrameOverlay(item.warm.frame); } catch (e) {} }
   try { if (item.ro) item.ro.disconnect(); } catch (e) {}
   try { if (item.wrap && item.wrap.parentNode) item.wrap.parentNode.removeChild(item.wrap); } catch (e) {}
   delete dockState.items[name];
@@ -2912,6 +2923,7 @@ function computeSnapSig(snapshot) {
 
 function dropWarm(item) {
   if (!item || !item.warm) return;
+  try { cleanupFrameOverlay(item.warm.frame); } catch (e) {}
   try { if (item.warm.frame && item.warm.frame.parentNode) item.warm.frame.parentNode.removeChild(item.warm.frame); } catch (e) {}
   item.warm = null;
 }
@@ -2929,6 +2941,7 @@ function adoptWarm(item) {
   item.frame = wf;
   fitFrame(wf, item);
   if (old && old.parentNode === item.wrap) {
+    try { cleanupFrameOverlay(old); } catch (e) {}
     try { old.parentNode.removeChild(old); } catch (e) {}
   }
   watchFrameResize(wf, item);

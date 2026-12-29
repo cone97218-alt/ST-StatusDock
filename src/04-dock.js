@@ -563,6 +563,7 @@ function createFrame(item, doc, isSwap) {
       frame.style.width = '';
       frame.style.visibility = '';
       if (old && old.parentNode === item.wrap) {
+        try { cleanupFrameOverlay(old); } catch (e) {}
         try { old.parentNode.removeChild(old); } catch (e) {}
       }
     } else {
@@ -599,9 +600,22 @@ function createFrame(item, doc, isSwap) {
   hostWin.setTimeout(poll, 16);
 }
 
+/* 卡片脚本会在酒馆页面 body 上挂全屏遮罩/弹窗（比如汉堡王冠店堂、地图、手机），
+   销毁/替换面板 iframe 前先让它自己收掉，避免遮罩残留 */
+function cleanupFrameOverlay(frame) {
+  if (!frame) return;
+  try {
+    const cw = frame.contentWindow;
+    if (!cw) return;
+    if (typeof cw.activeOverlayClose === 'function') cw.activeOverlayClose();
+  } catch (e) {}
+}
+
 function removeItem(name) {
   const item = dockState.items[name];
   if (!item) return;
+  try { cleanupFrameOverlay(item.frame); } catch (e) {}
+  if (item.warm) { try { cleanupFrameOverlay(item.warm.frame); } catch (e) {} }
   try { if (item.ro) item.ro.disconnect(); } catch (e) {}
   try { if (item.wrap && item.wrap.parentNode) item.wrap.parentNode.removeChild(item.wrap); } catch (e) {}
   delete dockState.items[name];
@@ -679,6 +693,7 @@ function computeSnapSig(snapshot) {
 
 function dropWarm(item) {
   if (!item || !item.warm) return;
+  try { cleanupFrameOverlay(item.warm.frame); } catch (e) {}
   try { if (item.warm.frame && item.warm.frame.parentNode) item.warm.frame.parentNode.removeChild(item.warm.frame); } catch (e) {}
   item.warm = null;
 }
@@ -696,6 +711,7 @@ function adoptWarm(item) {
   item.frame = wf;
   fitFrame(wf, item);
   if (old && old.parentNode === item.wrap) {
+    try { cleanupFrameOverlay(old); } catch (e) {}
     try { old.parentNode.removeChild(old); } catch (e) {}
   }
   watchFrameResize(wf, item);
