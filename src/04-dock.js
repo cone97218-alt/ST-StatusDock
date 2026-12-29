@@ -935,20 +935,12 @@ function scheduleSoftRefresh(delay) {
     try {
       const snapshot = buildSnapshot();
       dockState.liveState = snapshot;
-      let sig = '';
-      try {
-        const lv = snapshot.latest || {};
-        const slim = (lv.schema === undefined && lv.initialized_lorebooks === undefined) ? lv : (() => { const o = {}; for (const k in lv) { if (k === 'schema' || k === 'initialized_lorebooks') continue; o[k] = lv[k]; } return o; })();
-        sig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.raw, slim, snapshot.chat, snapshot.globals]));
-      } catch (e) {}
+      // 只把新状态推给现有 iframe；故意不改 item.sig——item.sig 记录的是「iframe 当前实际渲染出来的状态」，
+      // 这样之后任何外部事件（新楼层、MVU 变量更新等）只要状态和已渲染的不一致，仍会正常重建，不会因为提前同步签名而漏掉更新
       Object.keys(dockState.items).forEach((n) => {
         const it = dockState.items[n];
         if (!it) return;
         try { if (it.frame && it.frame.contentWindow) it.frame.contentWindow.__sdState = snapshot; } catch (e) {}
-        // 同步签名：避免下一次外部事件把这次自己写入当成变化再重建一遍
-        if (sig && it.sig && it.sig.indexOf('|') > 0 && isDynamicHtml(it.html)) {
-          it.sig = sig + it.sig.slice(it.sig.lastIndexOf('|'));
-        }
       });
     } catch (e) {}
   }, typeof delay === 'number' ? delay : 60);
