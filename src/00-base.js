@@ -444,6 +444,7 @@ function bindFrameApi(frame, stateOverride) {
     const w = frame.contentWindow;
     if (!w) return;
     w.__sdCall = callHostApi;
+    try { Object.defineProperty(w, 'frameElement', { get: function () { return null; }, configurable: true }); } catch (e) {}
     w.__sdState = stateOverride || dockState.liveState || null;
     try { if (hostWin.jQuery) { w.jQuery = hostWin.jQuery; w.$ = hostWin.jQuery; } } catch (e) {}
     try { if (hostWin._) w._ = hostWin._; } catch (e) {}
@@ -455,6 +456,9 @@ function bindFrameApi(frame, stateOverride) {
 function buildBridgeShim(flags) {
   const shim = `(function(){
 var FLAGS=${JSON.stringify(flags || {})};
+// 和酒馆助手消息 iframe 的行为对齐：让状态栏脚本拿不到宿主 iframe 元素，
+// 否则卡片会把 <dialog> 弹窗挂到酒馆页面 body 上并 showModal，整屏被模态遮罩盖住（还关不掉）
+try{Object.defineProperty(window,'frameElement',{get:function(){return null;},configurable:true});}catch(e){}
 var EMPTY={messages:[],latest:{},all:{},chat:{},globals:{global:{},character:{},script:{}},currentId:0,lastId:0,latestId:0,chatLen:0,swipeId:0,swipes:[]};
 function live(){var s=window.__sdState;return (s&&typeof s==='object')?s:EMPTY;}
 var pending={},seq=0;
@@ -542,6 +546,8 @@ if(b.hasAttribute('aria-haspopup'))continue;
 var cid=b.getAttribute('aria-controls');
 var tgt=cid?document.getElementById(cid):null;
 if(!tgt||!hiddenOf(tgt))continue;
+// 指向弹窗/对话框的不是折叠面板，点了会弹模态，跳过
+try{if(tgt.tagName==='DIALOG'||tgt.getAttribute('role')==='dialog'||(tgt.querySelector&&tgt.querySelector('dialog')))continue;}catch(e){}
 b.__sdAutoExpanded=true;
 try{b.click();}catch(e){}
 }
