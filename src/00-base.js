@@ -493,18 +493,22 @@ replaceMvuData:function(data,opt){var S=live();return call("replaceMvuData",[dat
 replaceCurrentMvuData:function(data){var S=live();return window.Mvu.replaceMvuData(data,{type:"message",message_id:S.currentId});}};
 window.toastr={info:function(m,t){call("toast",["info",String(m||"")]).catch(function(){});},success:function(m,t){call("toast",["success",String(m||"")]).catch(function(){});},warning:function(m,t){call("toast",["warning",String(m||"")]).catch(function(){});},error:function(m,t){call("toast",["error",String(m||"")]).catch(function(){});}};
 function autoExpand(){try{
-var list=[];
-var ds=document.querySelectorAll('details:not([open])');for(var i=0;i<ds.length;i++)list.push(ds[i]);
-var ae=document.querySelectorAll('[aria-expanded="false"]');for(var j=0;j<ae.length;j++)list.push(ae[j]);
-for(var k=0;k<list.length;k++){
-var el=list[k];
-// 只处理初始状态就可见的折叠项：藏在别的折叠内容里的二次交互折叠此时没有布局盒子，直接跳过
-try{if(!el.getClientRects||el.getClientRects().length===0)continue;}catch(e){}
-var skip=false;
-for(var p=el.parentElement;p&&p!==document.body;p=p.parentElement){if(p.__sdAutoExpanded){skip=true;break;}}
-if(skip)continue;
-el.__sdAutoExpanded=true;
-try{if(el.tagName==='DETAILS'){el.open=true;}else{el.click();}}catch(e){}
+function hiddenOf(el){try{return !el||el.hidden===true||(el.getClientRects&&el.getClientRects().length===0);}catch(e){return false;}}
+function nested(el){for(var p=el.parentElement;p&&p!==document.body;p=p.parentElement){if(p.__sdAutoExpanded)return true;}return false;}
+var ds=document.querySelectorAll('details:not([open])');
+for(var i=0;i<ds.length;i++){var d=ds[i];if(hiddenOf(d)||nested(d))continue;d.__sdAutoExpanded=true;try{d.open=true;}catch(e){}}
+var bs=document.querySelectorAll('[aria-expanded="false"]');
+for(var j=0;j<bs.length;j++){
+var b=bs[j];
+if(hiddenOf(b)||nested(b))continue;
+// 弹窗/菜单触发器（aria-haspopup）不是折叠面板，点了会弹出对话框
+if(b.hasAttribute('aria-haspopup'))continue;
+// 必须明确 aria-controls 指向一个当前确实收起的区域，否则不乱点
+var cid=b.getAttribute('aria-controls');
+var tgt=cid?document.getElementById(cid):null;
+if(!tgt||!hiddenOf(tgt))continue;
+b.__sdAutoExpanded=true;
+try{b.click();}catch(e){}
 }
 }catch(e){}}
 if(FLAGS.expandAll){try{if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',autoExpand,{once:true});}else{autoExpand();}}catch(e){}}
