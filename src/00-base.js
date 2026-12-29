@@ -416,6 +416,8 @@ function hostGlobal(name) {
 function callHostApi(name, args) {
   const a = Array.prototype.slice.call(args || []);
   if (name === '__sdState') return dockState.liveState || {};
+  if (name === '__sdJquery') { try { return hostWin.jQuery || hostWin.$ || null; } catch (e) { return null; } }
+  if (name === '__sdLodash') { try { const lo = hostGlobal('_'); if (lo) return lo; } catch (e) {} try { return hostWin._ || null; } catch (e) { return null; } }
   if (name === '__stContext') {
     try { return hostWin.SillyTavern.getContext(); } catch (e) { return null; }
   }
@@ -462,6 +464,10 @@ window.__stStatusDockSetSnapshot=function(n){window.__sdState=n||EMPTY;};
 var SD_API=${JSON.stringify(SD_API_NAMES)};
 for(var ai=0;ai<SD_API.length;ai++){(function(n){if(typeof window[n]==='function')return;window[n]=function(){if(typeof window.__sdCall!=='function')throw new Error('bridge not ready: '+n);return window.__sdCall(n,arguments);};})(SD_API[ai]);}
 function hostCall(n,args){if(typeof window.__sdCall!=='function')return {ok:false};try{return {ok:true,v:window.__sdCall(n,args)};}catch(e){return {ok:false,e:e};}}
+try{var PJ=window.parent;if(!window.var evStops=[];&PJ&&PJ.jQuery){window.jQuery=PJ.jQuery;window.$=PJ.jQuery;}}catch(e){}
+try{var PL=window.parent;if(!window._&&PL&&PL._){window._=PL._;}}catch(e){}
+try{if(!window.$){var jr=hostCall('__sdJquery',[]);if(jr.ok&&jr.v){window.jQuery=jr.v;window.$=jr.v;}}}catch(e){}
+try{if(!window._){var lr=hostCall('__sdLodash',[]);if(lr.ok&&lr.v){window._=lr.v;}}}catch(e){}
 var evStops=[];
 function stopEvents(){for(var i=0;i<evStops.length;i++){try{evStops[i]&&evStops[i].stop&&evStops[i].stop();}catch(e){}}evStops=[];}
 window.addEventListener('pagehide',stopEvents);window.addEventListener('unload',stopEvents);
