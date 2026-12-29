@@ -121,7 +121,7 @@ const dockState = {
   fallbackFloor: null,
   forceRebuild: false,
   displayedFloorId: null,
-  varSig: '',
+  watchSig: '',
   varTimer: 0,
   prewarmTimer: 0,
   lastEmptyToast: 0,
@@ -720,70 +720,36 @@ function computeSnapSig(snapshot) {
   } catch (e) { return ''; }
 }
 
-/* 只看「变量」的签名（不含正文/楼层号）：用于轮询发现没有事件通知的外部变量写入 */
-function computeVarSig(snapshot) {
-  try {
-    const v = snapshot && snapshot.latest;
-    let slim = v;
-    if (v && typeof v === 'object' && (v.schema !== undefined || v.initialized_lorebooks !== undefined)) {
-      slim = {};
-      for (const k in v) { if (k === 'schema' || k === 'initialized_lorebooks') continue; slim[k] = v[k]; }
-    }
-    let chatVars = snapshot && snapshot.chat;
-    // 直接读实时聊天变量：手动改聊天变量里的 stat_data 也要能被发现（快照里的 chat 做过 MVU 镜像剥离）
-    try {
-      const ctx = getCtx();
-      const mv = ctx && ctx.chatMetadata && ctx.chatMetadata.variables;
-      if (mv && typeof mv === 'object') chatVars = mv;
-    } catch (e) {}
-    return hashKey(JSON.stringify([slim, chatVars, snapshot && snapshot.globals]));
-  } catch (e) { return ''; }
-}
-
-/* 面板打开期间低频检查「当前显示楼层」的变量：别的脚本/游戏直接改变量却没发任何事件时，也能及时刷新 */
+/* 面板打开期间低频检查「最新楼视图」是否变化（正文 / 变量 / 楼层号 / 聊天变量）：
+   别的脚本写变量没发事件、MVU 稍后才把状态栏占位符补进正文、楼层被删……都能在 700ms 内自愈。
+   签名始终取「最新楼」的快照（不是回退显示的旧楼）：最新楼一旦出现状态栏 / 变量更新就会立刻切回去 */
 function startVarWatch() {
   if (dockState.varTimer || disposed) return;
   try {
     dockState.varTimer = hostWin.setInterval(() => {
       if (disposed || !settings.enabled || !dockState.open) return;
       try {
-        let snap = buildSnapshot();
         const fid = dockState.displayedFloorId;
         if (fid != null) {
           const ctx = getCtx();
           const chatArr = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
-          // 正在显示的楼层被删掉了（或快照里的楼层号失效）：立刻按最新楼重建，绝不停在已删除楼层的快照上
-          if (!chatArr[fid] || !snap || !isFinite(Number(snap.currentId)) || Number(snap.currentId) < 0) {
-            dockState.varSig = '';
+          // 正在显示的楼层被删掉了：立刻按最新楼重建，绝不停在已删除楼层的快照上
+          if (!chatArr[fid]) {
+            dockState.watchSig = '';
             dockState.forceRebuild = true;
             scheduleDockRefresh(0);
             return;
           }
-          if (Number(snap.currentId) !== Number(fid)) {
-            if (dockState.fallbackFloor != null) {
-              // 回退显示旧楼层：保持那一楼的视角
-              const fs = makeFloorSnapshot(snap, fid);
-              if (fs) snap = fs;
-              else {
-                dockState.varSig = '';
-                dockState.forceRebuild = true;
-                scheduleDockRefresh(0);
-                return;
-              }
-            } else {
-              // 非回退模式下最新楼变了（新消息 / 删除 / 切 swipe）：直接按最新楼重建
-              dockState.varSig = '';
-              dockState.forceRebuild = true;
-              scheduleDockRefresh(0);
-              return;
-            }
-          }
         }
-        const sig = computeVarSig(snap);
+        let snap;
+        // 先把宿主变量同步进活对象（MVU 原地改写 / replaceVariables 换引用都会被灌回活对象并记日志）
+        try { if (sdSyncAll()) sdNotifyFrames(''); } catch (e) {}
+        try { snap = buildSnapshot(); } catch (e) { return; }
+        if (!snap || !isFinite(Number(snap.currentId)) || Number(snap.currentId) < 0) return;
+        const sig = computeSnapSig(snap);
         if (!sig) return;
-        if (!dockState.varSig) { dockState.varSig = sig; return; }
-        if (sig !== dockState.varSig) {
-          dockState.varSig = sig;
+        if (sig !== dockState.watchSig) {
+          dockState.watchSig = sig;
           dockState.forceRebuild = true;
           scheduleDockRefresh(0);
         }
@@ -796,7 +762,7 @@ function startVarWatch() {
 function refreshDockManual() {
   try {
     dockState.forceRebuild = true;
-    dockState.varSig = '';
+    dockState.watchSig = '';
     // 清掉来源渲染缓存，保证重新按当前正文展开模板
     try { selectedCandidates().forEach((c) => { if (c) { c.__sdLast = null; } }); } catch (e) {}
     scheduleDockRefresh(0);
@@ -908,6 +874,8 @@ function renderDock() {
 
 function renderDockCore() {
   ensureDockDom();
+  // 每次都先把宿主变量同步进活对象：面板 iframe 缓存的是活对象引用，同步后它们读到的就是最新值
+  try { if (sdSyncAll()) sdNotifyFrames(''); } catch (e) {}
   const forceRebuild = !!dockState.forceRebuild;
   dockState.forceRebuild = false;
   const stack = dockState.stack;
@@ -944,6 +912,9 @@ function renderDockCore() {
   } catch (e) {
     snapshot = {};
   }
+  // 轮询比对用的「最新楼视图签名」：必须在回退替换成旧楼之前记录，
+  // 这样最新楼之后出现占位符 / 变量更新时签名会变化，轮询才能把面板从回退的旧楼切回最新楼
+  dockState.watchSig = computeSnapSig(snapshot);
   const dockFlags = { expandAll: !!settings.expandAll, unlockHeight: !!settings.unlockHeight };
   const flagsKey = (dockFlags.expandAll ? 'e' : '') + (dockFlags.unlockHeight ? 'h' : '');
 
@@ -1004,14 +975,13 @@ function renderDockCore() {
   if (!matched.length) {
     dockState.fallbackFloor = null;
     dockState.displayedFloorId = null;
-    dockState.varSig = '';
+    dockState.watchSig = '';
     setFloorNote('');
     if (dockState.open) closeDock();
     return;
   }
   dockState.fallbackFloor = floorFallback ? Number(snapshot.currentId) : null;
   dockState.displayedFloorId = Number(snapshot.currentId);
-  dockState.varSig = computeVarSig(snapshot);
   setFloorNote(floorFallback ? ('当前楼暂无状态栏 · 显示第 ' + (Number(snapshot.currentId || 0) + 1) + ' 楼') : '');
 
   const visible = activeCand ? [{ cand: activeCand, html: activeHtml }] : [];
@@ -1081,7 +1051,11 @@ function renderDockCore() {
 function refreshLiveStateNow() {
   if (disposed || !settings.enabled) return;
   try {
-    let snap = buildSnapshot();
+    try { if (sdSyncAll()) sdNotifyFrames(''); } catch (e) {}
+    const baseSnap = buildSnapshot();
+    // 记录最新楼的视图签名（这是「自己写」的变量，不触发轮询重建，卡片自己会重渲染界面）
+    dockState.watchSig = computeSnapSig(baseSnap);
+    let snap = baseSnap;
     // 面板正在显示「往前某一楼」的回退状态栏时，保持那一楼的视角，不要被当前正在生成的楼层覆盖
     const fid = dockState.displayedFloorId;
     if (fid != null && snap && Number(snap.currentId) !== Number(fid)) {
@@ -1089,8 +1063,6 @@ function refreshLiveStateNow() {
       if (fs) snap = fs;
     }
     dockState.liveState = snap;
-    // 记录已推送的变量签名：这是「自己写」的，不触发轮询重建（卡片自己会重渲染）
-    dockState.varSig = computeVarSig(snap);
     Object.keys(dockState.items).forEach((n) => {
       const it = dockState.items[n];
       if (!it) return;
@@ -1277,23 +1249,37 @@ function initDock() {
   // 切 swipe / 编辑 / 删除要立刻跟手（下一帧就换）；生成结束、变量更新稍等一下让数据落盘
   const refreshFast = () => scheduleDockRefresh(30);
   const refreshSoft = () => scheduleDockRefresh(120);
-  hookTavernEvent('MESSAGE_RECEIVED', refreshSoft);
-  hookTavernEvent('MESSAGE_EDITED', refreshFast);
-  hookTavernEvent('MESSAGE_UPDATED', refreshFast);
-  hookTavernEvent('MESSAGE_SWIPED', refreshFast);
+  // 酒馆 / MVU 事件到来：先把宿主变量同步进活对象并叫醒所有面板，再按需重建
+  const refreshLive = () => {
+    try { if (sdSyncAll()) sdNotifyFrames(''); } catch (e) {}
+    refreshSoft();
+  };
+  hookTavernEvent('MESSAGE_RECEIVED', refreshLive);
+  hookTavernEvent('MESSAGE_EDITED', () => {
+    try { if (sdSyncAll()) sdNotifyFrames(''); } catch (e) {}
+    refreshFast();
+  });
+  hookTavernEvent('MESSAGE_UPDATED', () => {
+    try { if (sdSyncAll()) sdNotifyFrames(''); } catch (e) {}
+    refreshFast();
+  });
+  hookTavernEvent('MESSAGE_SWIPED', () => {
+    try { if (sdSyncAll()) sdNotifyFrames(''); } catch (e) {}
+    refreshFast();
+  });
   hookTavernEvent('MESSAGE_DELETED', () => {
     // 楼层被删除后显示楼层可能整体前移：强制按最新楼重建，不复用旧 iframe
     dockState.forceRebuild = true;
-    dockState.varSig = '';
+    dockState.watchSig = '';
     refreshFast();
   });
   // MVU 等变量引擎写完变量后会 setChatMessages(refresh:'affected') 重渲染楼层（正文里的状态栏就是靠这个刷新的），
   // 这里跟它同步刷新，不再只依赖 700ms 轮询
-  hookTavernEvent('CHARACTER_MESSAGE_RENDERED', refreshSoft);
-  hookTavernEvent('USER_MESSAGE_RENDERED', refreshSoft);
-  hookTavernEvent('mag_variable_update_ended', refreshSoft);
+  hookTavernEvent('CHARACTER_MESSAGE_RENDERED', refreshLive);
+  hookTavernEvent('USER_MESSAGE_RENDERED', refreshLive);
+  hookTavernEvent('mag_variable_update_ended', refreshLive);
   // 生成彻底结束（此时卡片自带的变量引擎通常已写完变量）再补一次刷新，避免比引擎的异步同步早一步
-  hookTavernEvent('generation_ended', refreshSoft);
+  hookTavernEvent('generation_ended', refreshLive);
 }
 
 function applyDockSetting() {
@@ -1475,6 +1461,8 @@ function leaveCurrentCard() {
 }
 
 function handleChatChanged() {
+  // 切换聊天/角色：活对象表按 cardKey 自动失效重建
+  try { sdLive.card = ''; sdLive.scopes = Object.create(null); } catch (e) {}
   const main = isOnMainScreen();
   const now = currentCharName();
   const prev = lifecycle.lastCharName;
