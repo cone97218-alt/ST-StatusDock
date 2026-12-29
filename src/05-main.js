@@ -7,8 +7,14 @@ function ensureHostStyle() {
     el = hostDoc.createElement('style');
     el.id = STYLE_ID;
     (hostDoc.head || hostDoc.documentElement).appendChild(el);
+    el.textContent = PANEL_CSS + dockCssFull();
   }
-  el.textContent = PANEL_CSS + dockCssFull();
+  // 动态的「隐藏正文原状态栏」CSS 单独放一个小 style 里，改它时不用重新解析整份主题样式（几十 KB + 内嵌底纹图）
+  if (!hostDoc.getElementById(HIDE_STYLE_ID)) {
+    const hs = hostDoc.createElement('style');
+    hs.id = HIDE_STYLE_ID;
+    (hostDoc.head || hostDoc.documentElement).appendChild(hs);
+  }
   dockState.hideCss = '';
   updateHideCss();
 }
@@ -101,7 +107,7 @@ function dispose() {
     unregisterDockCommand();
   } catch (e) {}
   try {
-    [STYLE_ID, 'st-status-dock-panel', 'st-status-dock-tab', 'st-status-dock-scrim', 'st-status-dock-pane']
+    [STYLE_ID, HIDE_STYLE_ID, 'st-status-dock-panel', 'st-status-dock-tab', 'st-status-dock-scrim', 'st-status-dock-pane']
       .concat(MENU_IDS)
       .forEach((id) => {
         const n = hostDoc.getElementById(id);

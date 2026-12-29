@@ -485,12 +485,16 @@ function syncDockUi() {
 
 /* ---- 隐藏正文原状态栏的 CSS ---- */
 function updateHideCss() {
-  const el = hostDoc.getElementById(STYLE_ID);
-  if (!el) return;
   const css = buildHideCss();
   if (dockState.hideCss === css) return;
   dockState.hideCss = css;
-  el.textContent = PANEL_CSS + dockCssFull() + css;
+  let el = hostDoc.getElementById(HIDE_STYLE_ID);
+  if (!el) {
+    el = hostDoc.createElement('style');
+    el.id = HIDE_STYLE_ID;
+    (hostDoc.head || hostDoc.documentElement).appendChild(el);
+  }
+  el.textContent = css;
 }
 
 /* ---- 渲染（双缓冲 iframe，避免闪烁） ---- */
@@ -1097,7 +1101,7 @@ function unmountDockApp() {
     panelEl = null;
   }
   try {
-    [STYLE_ID, 'st-status-dock-tab', 'st-status-dock-scrim', 'st-status-dock-pane', 'st-status-dock-panel', MENU_SETTINGS_ID]
+    [STYLE_ID, HIDE_STYLE_ID, 'st-status-dock-tab', 'st-status-dock-scrim', 'st-status-dock-pane', 'st-status-dock-panel', MENU_SETTINGS_ID]
       .forEach((id) => {
         const n = hostDoc.getElementById(id);
         if (n) n.remove();

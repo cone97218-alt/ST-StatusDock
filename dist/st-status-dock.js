@@ -1,12 +1,13 @@
-/*! ST-StatusDock v0.10.7 | 通用状态栏侧边栏 | built 2026-12-29T18:07:07.289Z */
+/*! ST-StatusDock v0.10.8 | 通用状态栏侧边栏 | built 2026-12-29T18:18:49.782Z */
 (function () {
 'use strict';
-const VERSION = "0.10.7";
+const VERSION = "0.10.8";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
 const SLUG = 'ST-StatusDock';
 const STYLE_ID = 'st-status-dock-style';
+const HIDE_STYLE_ID = 'st-status-dock-hide-style';
 const LS_KEY = 'st-status-dock:settings:v1';
 const LS_DISABLED = 'st-status-dock:disabled:v1';
 const LS_TAB = 'st-status-dock:tab:v1';
@@ -1933,7 +1934,12 @@ function ensurePanel() {
       const cnt = el.querySelector('#st-sd-label-count');
       if (cnt) cnt.textContent = v.length + '/10';
       setCurrentTabLabel(v);
-      applyLook();
+      // 打字时只更新标签文字与预览，不做整套 syncPanel / 全量重算
+      const txt = v.trim() || '状态栏';
+      const pv = el.querySelector('#st-sd-pv-label');
+      if (pv) pv.textContent = txt;
+      const tl = hostDoc.querySelector('#st-status-dock-tab .st-sd-tab-label');
+      if (tl) tl.textContent = txt;
       return;
     }
   });
@@ -1954,7 +1960,8 @@ function ensurePanel() {
 
 function openPanel() {
   ensurePanel();
-  renderSourceList(true);
+  // 列表没变化就复用已有 DOM（只增量同步勾选态），避免每次打开都整段重建
+  renderSourceList(false);
   syncPanel();
   panelEl.classList.add('show');
   const bodyEl = panelEl.querySelector('.st-sd-body');
@@ -2524,12 +2531,16 @@ function syncDockUi() {
 
 /* ---- 隐藏正文原状态栏的 CSS ---- */
 function updateHideCss() {
-  const el = hostDoc.getElementById(STYLE_ID);
-  if (!el) return;
   const css = buildHideCss();
   if (dockState.hideCss === css) return;
   dockState.hideCss = css;
-  el.textContent = PANEL_CSS + dockCssFull() + css;
+  let el = hostDoc.getElementById(HIDE_STYLE_ID);
+  if (!el) {
+    el = hostDoc.createElement('style');
+    el.id = HIDE_STYLE_ID;
+    (hostDoc.head || hostDoc.documentElement).appendChild(el);
+  }
+  el.textContent = css;
 }
 
 /* ---- 渲染（双缓冲 iframe，避免闪烁） ---- */
@@ -3136,7 +3147,7 @@ function unmountDockApp() {
     panelEl = null;
   }
   try {
-    [STYLE_ID, 'st-status-dock-tab', 'st-status-dock-scrim', 'st-status-dock-pane', 'st-status-dock-panel', MENU_SETTINGS_ID]
+    [STYLE_ID, HIDE_STYLE_ID, 'st-status-dock-tab', 'st-status-dock-scrim', 'st-status-dock-pane', 'st-status-dock-panel', MENU_SETTINGS_ID]
       .forEach((id) => {
         const n = hostDoc.getElementById(id);
         if (n) n.remove();
@@ -3266,8 +3277,14 @@ function ensureHostStyle() {
     el = hostDoc.createElement('style');
     el.id = STYLE_ID;
     (hostDoc.head || hostDoc.documentElement).appendChild(el);
+    el.textContent = PANEL_CSS + dockCssFull();
   }
-  el.textContent = PANEL_CSS + dockCssFull();
+  // 动态的「隐藏正文原状态栏」CSS 单独放一个小 style 里，改它时不用重新解析整份主题样式（几十 KB + 内嵌底纹图）
+  if (!hostDoc.getElementById(HIDE_STYLE_ID)) {
+    const hs = hostDoc.createElement('style');
+    hs.id = HIDE_STYLE_ID;
+    (hostDoc.head || hostDoc.documentElement).appendChild(hs);
+  }
   dockState.hideCss = '';
   updateHideCss();
 }
@@ -3360,7 +3377,7 @@ function dispose() {
     unregisterDockCommand();
   } catch (e) {}
   try {
-    [STYLE_ID, 'st-status-dock-panel', 'st-status-dock-tab', 'st-status-dock-scrim', 'st-status-dock-pane']
+    [STYLE_ID, HIDE_STYLE_ID, 'st-status-dock-panel', 'st-status-dock-tab', 'st-status-dock-scrim', 'st-status-dock-pane']
       .concat(MENU_IDS)
       .forEach((id) => {
         const n = hostDoc.getElementById(id);

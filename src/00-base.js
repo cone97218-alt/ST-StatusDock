@@ -1,6 +1,7 @@
 /* ================= 基础环境 ================= */
 const SLUG = 'ST-StatusDock';
 const STYLE_ID = 'st-status-dock-style';
+const HIDE_STYLE_ID = 'st-status-dock-hide-style';
 const LS_KEY = 'st-status-dock:settings:v1';
 const LS_DISABLED = 'st-status-dock:disabled:v1';
 const LS_TAB = 'st-status-dock:tab:v1';

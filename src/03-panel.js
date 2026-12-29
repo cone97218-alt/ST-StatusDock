@@ -815,7 +815,12 @@ function ensurePanel() {
       const cnt = el.querySelector('#st-sd-label-count');
       if (cnt) cnt.textContent = v.length + '/10';
       setCurrentTabLabel(v);
-      applyLook();
+      // 打字时只更新标签文字与预览，不做整套 syncPanel / 全量重算
+      const txt = v.trim() || '状态栏';
+      const pv = el.querySelector('#st-sd-pv-label');
+      if (pv) pv.textContent = txt;
+      const tl = hostDoc.querySelector('#st-status-dock-tab .st-sd-tab-label');
+      if (tl) tl.textContent = txt;
       return;
     }
   });
@@ -836,7 +841,8 @@ function ensurePanel() {
 
 function openPanel() {
   ensurePanel();
-  renderSourceList(true);
+  // 列表没变化就复用已有 DOM（只增量同步勾选态），避免每次打开都整段重建
+  renderSourceList(false);
   syncPanel();
   panelEl.classList.add('show');
   const bodyEl = panelEl.querySelector('.st-sd-body');
