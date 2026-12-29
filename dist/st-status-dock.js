@@ -1,4 +1,4 @@
-/*! ST-StatusDock v0.10.14 | 通用状态栏侧边栏 | built 2026-12-29T18:46:15.964Z */
+/*! ST-StatusDock v0.10.14 | 通用状态栏侧边栏 | built 2026-12-29T18:46:52.813Z */
 (function () {
 'use strict';
 const VERSION = "0.10.14";
@@ -470,7 +470,7 @@ window.__stStatusDockSetSnapshot=function(n){window.__sdState=n||EMPTY;};
 var SD_API=${JSON.stringify(SD_API_NAMES)};
 for(var ai=0;ai<SD_API.length;ai++){(function(n){if(typeof window[n]==='function')return;window[n]=function(){if(typeof window.__sdCall!=='function')throw new Error('bridge not ready: '+n);return window.__sdCall(n,arguments);};})(SD_API[ai]);}
 function hostCall(n,args){if(typeof window.__sdCall!=='function')return {ok:false};try{return {ok:true,v:window.__sdCall(n,args)};}catch(e){return {ok:false,e:e};}}
-try{var PJ=window.parent;if(!window.var evStops=[];&PJ&&PJ.jQuery){window.jQuery=PJ.jQuery;window.$=PJ.jQuery;}}catch(e){}
+try{var PJ=window.parent;if(!window.$&&PJ&&PJ.jQuery){window.jQuery=PJ.jQuery;window.$=PJ.jQuery;}}catch(e){}
 try{var PL=window.parent;if(!window._&&PL&&PL._){window._=PL._;}}catch(e){}
 try{if(!window.$){var jr=hostCall('__sdJquery',[]);if(jr.ok&&jr.v){window.jQuery=jr.v;window.$=jr.v;}}}catch(e){}
 try{if(!window._){var lr=hostCall('__sdLodash',[]);if(lr.ok&&lr.v){window._=lr.v;}}}catch(e){}
