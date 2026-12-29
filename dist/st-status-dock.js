@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.21 | 通用状态栏侧边栏 | built 2026-12-29T19:21:20.348Z */
+/*! ST-StatusDock v0.10.22 | 通用状态栏侧边栏 | built 2026-12-29T19:24:46.207Z */
 (function () {
 'use strict';
-const VERSION = "0.10.21";
+const VERSION = "0.10.22";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -1229,9 +1229,13 @@ function renderSourceHtml(cand, snapshot) {
       const parts = [];
       let m;
       let guard = 0;
+      // 整页 HTML 状态栏（<!DOCTYPE>/<html>）只渲染第一处命中：同一楼文本里若出现多处命中，
+      // 拼在一起会得到两份相同模板，元素 id 重复、脚本只改到第一份，看起来就是「状态栏渲染了两次」
+      const singleOnly = /<!doctype|<html[\s>]/i.test(tpl);
       while ((m = gre.exec(raw)) && guard++ < 30) {
         if (m[0] === '') { parts.push(expandCompiled(comp.parts, m)); break; }
         parts.push(expandCompiled(comp.parts, m));
+        if (singleOnly) break;
       }
       if (parts.length) out = parts.join('\n');
     } catch (e) {}
