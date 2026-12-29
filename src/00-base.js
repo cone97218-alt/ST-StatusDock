@@ -48,7 +48,13 @@ function escHtml(s) {
   return String(s == null ? '' : s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;').replace(/"/g, '&quot;');
 }
 
+let ctxMemo = null;
+function withCtxMemo(fn) {
+  ctxMemo = getCtx();
+  try { return fn(); } finally { ctxMemo = null; }
+}
 function getCtx() {
+  if (ctxMemo) return ctxMemo;
   try {
     const st = hostWin.SillyTavern;
     return st && typeof st.getContext === 'function' ? st.getContext() : null;
@@ -333,6 +339,37 @@ function buildSnapshot() {
   };
 }
 
+/* 构造「同一楼另一条 swipe」的快照，用于后台预热下一条 swipe 的状态栏 iframe */
+function makeSwipeSnapshot(base, k) {
+  try {
+    if (!base || !Array.isArray(base.swipes) || k < 0 || k >= base.swipes.length) return null;
+    if (k === base.swipeId) return base;
+    const ctx = getCtx();
+    const chatArr = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
+    const cur = chatArr[base.currentId];
+    let varsK = {};
+    if (cur) {
+      if (Array.isArray(cur.variables)) varsK = cur.variables[k] || {};
+      else if (cur.variables && typeof cur.variables === 'object') varsK = cur.variables;
+    }
+    const latest = varsK && typeof varsK === 'object' ? varsK : {};
+    const rawK = String(base.swipes[k] == null ? '' : base.swipes[k]);
+    let all;
+    if (base.usesMsgVars) all = Object.assign(stripMvuMirror(base.all), latest);
+    else all = Object.assign({}, base.all, latest);
+    const messages = base.messages.map((m) => {
+      if (m.message_id !== base.currentId) return m;
+      const nm = Object.assign({}, m);
+      nm.message = rawK;
+      nm.swipe_id = k;
+      nm.data = latest;
+      if (Array.isArray(m.swipes_data)) { const sd = m.swipes_data.slice(); sd[k] = latest; nm.swipes_data = sd; }
+      return nm;
+    });
+    return Object.assign({}, base, { swipeId: k, raw: rawK, latest: latest, all: all, messages: messages });
+  } catch (e) { return null; }
+}
+
 /* ---- 宿主（酒馆助手脚本 iframe）真实 API 直通：面板 iframe 与宿主同源，可以直接同步调用 ---- */
 const SD_API_NAMES = ['getVariables','getAllVariables','replaceVariables','updateVariablesWith','insertOrAssignVariables','insertVariables','deleteVariable','getChatMessages','setChatMessages','setChatMessage','createChatMessages','deleteChatMessages','rotateChatMessages','getLorebookEntries','getLorebookEntry','createLorebookEntries','deleteLorebookEntries','setLorebookEntries','updateLorebookEntriesWith','replaceLorebookEntries','getLorebooks','getLorebook','getLorebookSettings','setLorebookSettings','getWorldbook','getWorldbookNames','getCharWorldbookNames','getGlobalWorldbookNames','getChatWorldbookName','getCharLorebooks','getGlobalLorebooks','getCharacterLorebooks','getChatLorebookName','updateWorldbookWith','replaceWorldbook','createWorldbook','deleteWorldbook','getCharacter','getCharacters','getCharacterNames','getCurrentCharacterName','getCurrentCharacterId','getPreset','getPresetNames','getTavernRegexes','formatAsTavernRegexedString','substitudeMacros','substituteParams','triggerSlash','generate','generateRaw','getButtonEvent','injectPrompts','uninjectPrompts','getScriptId','getIframeName','eventEmit','getLorebookEntries','getWorldbookEntries','setWorldbookEntries','updateWorldbookWith','getChatMessages','getVariables'];
 const SD_MUTATING = {replaceVariables:1,updateVariablesWith:1,insertOrAssignVariables:1,insertVariables:1,deleteVariable:1,setChatMessages:1,setChatMessage:1,createChatMessages:1,deleteChatMessages:1,rotateChatMessages:1,replaceMvuData:1,parseMessage:1,createLorebookEntries:1,deleteLorebookEntries:1,setLorebookEntries:1,updateLorebookEntriesWith:1,replaceLorebookEntries:1,updateWorldbookWith:1,replaceWorldbook:1,createWorldbook:1,deleteWorldbook:1,triggerSlash:1,setLorebookSettings:1};
@@ -371,12 +408,12 @@ function callHostApi(name, args) {
   }
   return res;
 }
-function bindFrameApi(frame) {
+function bindFrameApi(frame, stateOverride) {
   try {
     const w = frame.contentWindow;
     if (!w) return;
     w.__sdCall = callHostApi;
-    w.__sdState = dockState.liveState || null;
+    w.__sdState = stateOverride || dockState.liveState || null;
     try { if (hostWin.jQuery) { w.jQuery = hostWin.jQuery; w.$ = hostWin.jQuery; } } catch (e) {}
     try { if (hostWin._) w._ = hostWin._; } catch (e) {}
     try { if (!w._) { const lo = hostGlobal('_'); if (lo) w._ = lo; } } catch (e) {}

@@ -83,6 +83,7 @@ const DOCK_CSS = `
 #st-status-dock-pane .st-sd-item { position: relative; width: 100%; min-width: 0; flex: 0 0 auto; contain: layout paint; }
 #st-status-dock-pane .st-sd-item.st-sd-item-off { display: none; }
 #st-status-dock-pane .st-sd-frame { display: block; width: 100%; border: 0; background: transparent; }
+#st-status-dock-pane .st-sd-frame.st-sd-warm { position: absolute; left: 0; top: 0; width: 100%; visibility: hidden; pointer-events: none; z-index: -1; }
 #st-status-dock-pane .st-sd-empty-hint { padding: 16px 14px; font-size: 13px; line-height: 1.7; color: var(--sd-fg, #ddd); opacity: .9; }
 `;
 
@@ -109,6 +110,7 @@ const dockState = {
   opening: false,
   hasSources: null,
   softTimer: 0,
+  prewarmTimer: 0,
   lastEmptyToast: 0,
   tabPos: null,
   lastDockSide: 'left',
@@ -517,8 +519,13 @@ function watchFrameResize(frame, item) {
     const target = d && (d.body || d.documentElement);
     if (target && typeof hostWin.ResizeObserver === 'function') {
       if (item.ro) { try { item.ro.disconnect(); } catch (e) {} }
+      const raf = hostWin.requestAnimationFrame ? (f) => hostWin.requestAnimationFrame(f) : (f) => hostWin.setTimeout(f, 16);
       const ro = new hostWin.ResizeObserver(() => {
-        if (item.frame === frame) fitFrame(frame, item);
+        if (item.frame !== frame || item.fitRaf) return;
+        item.fitRaf = raf(() => {
+          item.fitRaf = 0;
+          if (item.frame === frame) fitFrame(frame, item);
+        });
       });
       ro.observe(target);
       item.ro = ro;
@@ -655,7 +662,92 @@ function isDynamicHtml(html) {
   return /<script|onclick|onchange|oninput|addEventListener|getVariables|getAllVariables|getChatMessages|Mvu\.|stat_data/i.test(String(html || ''));
 }
 
+function computeSnapSig(snapshot) {
+  try {
+    const slim = (v) => {
+      if (!v || typeof v !== 'object') return v;
+      if (v.schema === undefined && v.initialized_lorebooks === undefined) return v;
+      const o = {};
+      for (const k in v) { if (k === 'schema' || k === 'initialized_lorebooks') continue; o[k] = v[k]; }
+      return o;
+    };
+    return hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.raw, slim(snapshot.latest), snapshot.chat, snapshot.globals]));
+  } catch (e) { return ''; }
+}
+
+function dropWarm(item) {
+  if (!item || !item.warm) return;
+  try { if (item.warm.frame && item.warm.frame.parentNode) item.warm.frame.parentNode.removeChild(item.warm.frame); } catch (e) {}
+  item.warm = null;
+}
+
+function adoptWarm(item) {
+  const wf = item.warm && item.warm.frame;
+  if (!wf) return false;
+  item.warm = null;
+  const old = item.frame;
+  wf.className = 'st-sd-frame';
+  wf.removeAttribute('tabindex');
+  wf.removeAttribute('aria-hidden');
+  wf.style.height = '';
+  try { if (wf.contentWindow) wf.contentWindow.__sdState = dockState.liveState; } catch (e) {}
+  item.frame = wf;
+  fitFrame(wf, item);
+  if (old && old.parentNode === item.wrap) {
+    try { old.parentNode.removeChild(old); } catch (e) {}
+  }
+  watchFrameResize(wf, item);
+  later(() => { if (dockState.items[item.name] === item && item.frame === wf) fitFrame(wf, item); }, 120);
+  return true;
+}
+
+/* 空闲时后台预热相邻 swipe 的状态栏 iframe：用户切到相邻 swipe 时直接换上去，零加载等待 */
+function schedulePrewarm(item, cand, snapshot, flags, flagsKey) {
+  if (dockState.prewarmTimer) clearLater(dockState.prewarmTimer);
+  dockState.prewarmTimer = later(() => {
+    dockState.prewarmTimer = 0;
+    if (!dockState.open || !settings.enabled || disposed) return;
+    try { prewarmNeighbor(item, cand, snapshot, flags, flagsKey); } catch (e) {}
+  }, 360);
+}
+
+function prewarmNeighbor(item, cand, snapshot, flags, flagsKey) {
+  if (!item || dockState.items[item.name] !== item) return;
+  const sw = snapshot.swipes || [];
+  if (sw.length < 2) return;
+  const cur = Number(snapshot.swipeId || 0);
+  const k = cur + 1 < sw.length ? cur + 1 : cur - 1;
+  if (k < 0 || k === cur) return;
+  const snapK = makeSwipeSnapshot(snapshot, k);
+  if (!snapK) return;
+  let htmlK = '';
+  try { htmlK = renderSourceHtml(cand, snapK); } catch (e) { htmlK = ''; }
+  if (!htmlK) { dropWarm(item); return; }
+  const info = cand.__sdLast && cand.__sdLast.html === htmlK ? cand.__sdLast : null;
+  const dyn = info ? info.dynamic : isDynamicHtml(htmlK);
+  if (!dyn) { dropWarm(item); return; }
+  const sigK = computeSnapSig(snapK) + '|' + flagsKey;
+  if (item.warm && item.warm.sig === sigK && item.warm.html === htmlK) return;
+  dropWarm(item);
+  const doc = buildSourceDoc(htmlK, flags);
+  if (!doc) return;
+  const frame = hostDoc.createElement('iframe');
+  frame.className = 'st-sd-frame st-sd-warm';
+  frame.setAttribute('allowtransparency', 'true');
+  frame.setAttribute('tabindex', '-1');
+  frame.setAttribute('aria-hidden', 'true');
+  frame.style.height = '600px';
+  item.wrap.appendChild(frame);
+  bindFrameApi(frame, snapK);
+  frame.srcdoc = doc;
+  item.warm = { sig: sigK, html: htmlK, frame: frame };
+}
+
 function renderDock() {
+  return withCtxMemo(renderDockCore);
+}
+
+function renderDockCore() {
   ensureDockDom();
   const stack = dockState.stack;
   if (!stack) return;
@@ -694,17 +786,7 @@ function renderDock() {
   const dockFlags = { expandAll: !!settings.expandAll, unlockHeight: !!settings.unlockHeight };
   const flagsKey = (dockFlags.expandAll ? 'e' : '') + (dockFlags.unlockHeight ? 'h' : '');
   // 状态签名只哈希真正影响渲染的东西（当前楼层 / swipe / 正文 / 变量），不序列化整份消息列表
-  let snapSig = '';
-  try {
-    const slim = (v) => {
-      if (!v || typeof v !== 'object') return v;
-      if (v.schema === undefined && v.initialized_lorebooks === undefined) return v;
-      const o = {};
-      for (const k in v) { if (k === 'schema' || k === 'initialized_lorebooks') continue; o[k] = v[k]; }
-      return o;
-    };
-    snapSig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.raw, slim(snapshot.latest), snapshot.chat, snapshot.globals]));
-  } catch (e) { snapSig = ''; }
+  const snapSig = computeSnapSig(snapshot);
 
   // 先算出所有来源的 HTML：当前 swipe 没有命中占位符的来源直接不显示（不出提示、不占位）
   const visible = [];
@@ -744,14 +826,24 @@ function renderDock() {
     }
     const isActive = cand.name === dockState.active;
     item.wrap.classList.toggle('st-sd-item-off', !isActive);
-    if (!isActive) return;
+    if (!isActive) { dropWarm(item); return; }
     // 纯静态 HTML（没有脚本、不读变量）：只要 HTML 没变就不重建 iframe，变量更新零开销
     const info = cand.__sdLast && cand.__sdLast.html === html ? cand.__sdLast : null;
     const dynamic = info ? info.dynamic : isDynamicHtml(html);
     const sig = (dynamic ? snapSig : 'static:' + hashKey(html)) + '|' + flagsKey;
     if (item.html === html && item.frame && item.sig === sig) {
       try { if (item.frame.contentWindow) item.frame.contentWindow.__sdState = snapshot; } catch (e) {}
+      schedulePrewarm(item, cand, snapshot, dockFlags, flagsKey);
       return;
+    }
+    // 相邻 swipe 已经后台预热好了：直接换上去，零加载
+    if (item.warm && item.warm.sig === sig && item.warm.html === html) {
+      item.html = html;
+      item.sig = sig;
+      if (adoptWarm(item)) {
+        schedulePrewarm(item, cand, snapshot, dockFlags, flagsKey);
+        return;
+      }
     }
     const doc = buildSourceDoc(html, dockFlags);
     if (!doc) return;
@@ -763,6 +855,7 @@ function renderDock() {
       if (dockState.opening) { try { item.frame.style.visibility = 'hidden'; } catch (e) {} }
       createFrame(item, doc, true);
     }
+    schedulePrewarm(item, cand, snapshot, dockFlags, flagsKey);
   });
 }
 
