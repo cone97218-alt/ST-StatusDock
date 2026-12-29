@@ -559,6 +559,8 @@ function watchFrameResize(frame, item) {
 
 function createFrame(item, doc, isSwap) {
   const frame = hostDoc.createElement('iframe');
+  // 每次重建发一个序号：连续触发多次刷新时，先创建但后加载完的旧帧不能把新帧顶掉（否则会停在旧楼层的快照上）
+  const seq = (item.frameSeq = (item.frameSeq || 0) + 1);
   frame.className = 'st-sd-frame';
   frame.setAttribute('allowtransparency', 'true');
   if (isSwap) {
@@ -573,6 +575,10 @@ function createFrame(item, doc, isSwap) {
     if (done) return;
     if (!frame.parentNode) return;
     done = true;
+    if (item.frameSeq !== seq) {
+      try { frame.parentNode.removeChild(frame); } catch (e) {}
+      return;
+    }
     try { bindFrameApi(frame); } catch (e) {}
     if (isSwap) {
       // 先按新内容量好高度再交换：旧内容一直留到新内容首屏就绪，交换瞬间不闪、不跳高度
@@ -743,9 +749,35 @@ function startVarWatch() {
       try {
         let snap = buildSnapshot();
         const fid = dockState.displayedFloorId;
-        if (fid != null && snap && Number(snap.currentId) !== Number(fid)) {
-          const fs = makeFloorSnapshot(snap, fid);
-          if (fs) snap = fs;
+        if (fid != null) {
+          const ctx = getCtx();
+          const chatArr = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
+          // 正在显示的楼层被删掉了（或快照里的楼层号失效）：立刻按最新楼重建，绝不停在已删除楼层的快照上
+          if (!chatArr[fid] || !snap || !isFinite(Number(snap.currentId)) || Number(snap.currentId) < 0) {
+            dockState.varSig = '';
+            dockState.forceRebuild = true;
+            scheduleDockRefresh(0);
+            return;
+          }
+          if (Number(snap.currentId) !== Number(fid)) {
+            if (dockState.fallbackFloor != null) {
+              // 回退显示旧楼层：保持那一楼的视角
+              const fs = makeFloorSnapshot(snap, fid);
+              if (fs) snap = fs;
+              else {
+                dockState.varSig = '';
+                dockState.forceRebuild = true;
+                scheduleDockRefresh(0);
+                return;
+              }
+            } else {
+              // 非回退模式下最新楼变了（新消息 / 删除 / 切 swipe）：直接按最新楼重建
+              dockState.varSig = '';
+              dockState.forceRebuild = true;
+              scheduleDockRefresh(0);
+              return;
+            }
+          }
         }
         const sig = computeVarSig(snap);
         if (!sig) return;
@@ -788,12 +820,19 @@ function adoptWarm(item) {
   const wf = item.warm && item.warm.frame;
   if (!wf) return false;
   item.warm = null;
+  item.frameSeq = (item.frameSeq || 0) + 1;
   const old = item.frame;
   wf.className = 'st-sd-frame';
   wf.removeAttribute('tabindex');
   wf.removeAttribute('aria-hidden');
   wf.style.height = '';
-  try { if (wf.contentWindow) wf.contentWindow.__sdState = dockState.liveState; } catch (e) {}
+  try {
+    if (wf.contentWindow) {
+      // 预热帧转正：解除快照固定，改读宿主最新状态（避免沿用预热时的旧快照）
+      wf.contentWindow.__sdPinned = false;
+      wf.contentWindow.__sdState = dockState.liveState;
+    }
+  } catch (e) {}
   item.frame = wf;
   fitFrame(wf, item);
   if (old && old.parentNode === item.wrap) {
@@ -1242,7 +1281,12 @@ function initDock() {
   hookTavernEvent('MESSAGE_EDITED', refreshFast);
   hookTavernEvent('MESSAGE_UPDATED', refreshFast);
   hookTavernEvent('MESSAGE_SWIPED', refreshFast);
-  hookTavernEvent('MESSAGE_DELETED', refreshFast);
+  hookTavernEvent('MESSAGE_DELETED', () => {
+    // 楼层被删除后显示楼层可能整体前移：强制按最新楼重建，不复用旧 iframe
+    dockState.forceRebuild = true;
+    dockState.varSig = '';
+    refreshFast();
+  });
   // MVU 等变量引擎写完变量后会 setChatMessages(refresh:'affected') 重渲染楼层（正文里的状态栏就是靠这个刷新的），
   // 这里跟它同步刷新，不再只依赖 700ms 轮询
   hookTavernEvent('CHARACTER_MESSAGE_RENDERED', refreshSoft);

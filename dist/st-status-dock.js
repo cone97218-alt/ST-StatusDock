@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.28 | 通用状态栏侧边栏 | built 2026-12-29T21:58:51.190Z */
+/*! ST-StatusDock v0.10.29 | 通用状态栏侧边栏 | built 2026-12-29T22:05:21.765Z */
 (function () {
 'use strict';
-const VERSION = "0.10.28";
+const VERSION = "0.10.29";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -412,7 +412,7 @@ function makeSwipeSnapshot(base, k) {
 }
 
 /* ---- 宿主（酒馆助手脚本 iframe）真实 API 直通：面板 iframe 与宿主同源，可以直接同步调用 ---- */
-const SD_API_NAMES = ['getVariables','getAllVariables','replaceVariables','updateVariablesWith','insertOrAssignVariables','insertVariables','deleteVariable','getChatMessages','setChatMessages','setChatMessage','createChatMessages','deleteChatMessages','rotateChatMessages','getLorebookEntries','getLorebookEntry','createLorebookEntries','deleteLorebookEntries','setLorebookEntries','updateLorebookEntriesWith','replaceLorebookEntries','getLorebooks','getLorebook','getLorebookSettings','setLorebookSettings','getWorldbook','getWorldbookNames','getCharWorldbookNames','getGlobalWorldbookNames','getChatWorldbookName','getCharLorebooks','getGlobalLorebooks','getCharacterLorebooks','getChatLorebookName','updateWorldbookWith','replaceWorldbook','createWorldbook','deleteWorldbook','getCharacter','getCharacters','getCharacterNames','getCurrentCharacterName','getCurrentCharacterId','getPreset','getPresetNames','getTavernRegexes','formatAsTavernRegexedString','substitudeMacros','substituteParams','triggerSlash','generate','generateRaw','getButtonEvent','injectPrompts','uninjectPrompts','getScriptId','getIframeName','eventEmit','eventOn','eventOnce','eventRemoveListener','eventMakeLast','eventMakeFirst','eventClearEvent','eventClearListener','eventClearAll','getLorebookEntries','getWorldbookEntries','setWorldbookEntries','updateWorldbookWith','getChatMessages','getVariables'];
+const SD_API_NAMES = ['getVariables','getAllVariables','replaceVariables','updateVariablesWith','insertOrAssignVariables','insertVariables','deleteVariable','getChatMessages','setChatMessages','setChatMessage','createChatMessages','deleteChatMessages','rotateChatMessages','getLorebookEntries','getLorebookEntry','createLorebookEntries','deleteLorebookEntries','setLorebookEntries','updateLorebookEntriesWith','replaceLorebookEntries','getLorebooks','getLorebook','getLorebookSettings','setLorebookSettings','getWorldbook','getWorldbookNames','getCharWorldbookNames','getGlobalWorldbookNames','getChatWorldbookName','getCharLorebooks','getGlobalLorebooks','getCharacterLorebooks','getChatLorebookName','updateWorldbookWith','replaceWorldbook','createWorldbook','deleteWorldbook','getCharacter','getCharacters','getCharacterNames','getCurrentCharacterName','getCurrentCharacterId','getPreset','getPresetNames','getTavernRegexes','formatAsTavernRegexedString','substitudeMacros','substituteParams','triggerSlash','generate','generateRaw','getButtonEvent','injectPrompts','uninjectPrompts','getScriptId','getIframeName','getLastMessageId','eventEmit','eventOn','eventOnce','eventRemoveListener','eventMakeLast','eventMakeFirst','eventClearEvent','eventClearListener','eventClearAll','getLorebookEntries','getWorldbookEntries','setWorldbookEntries','updateWorldbookWith','getChatMessages','getVariables'];
 const SD_MUTATING = {replaceVariables:1,updateVariablesWith:1,insertOrAssignVariables:1,insertVariables:1,deleteVariable:1,setChatMessages:1,setChatMessage:1,createChatMessages:1,deleteChatMessages:1,rotateChatMessages:1,replaceMvuData:1,parseMessage:1,createLorebookEntries:1,deleteLorebookEntries:1,setLorebookEntries:1,updateLorebookEntriesWith:1,replaceLorebookEntries:1,updateWorldbookWith:1,replaceWorldbook:1,createWorldbook:1,deleteWorldbook:1,triggerSlash:1,setLorebookSettings:1};
 const SD_SOFT_MUTATING = {replaceVariables:1,updateVariablesWith:1,insertOrAssignVariables:1,insertVariables:1,deleteVariable:1,replaceMvuData:1,parseMessage:1};
 const hostApiCache = {};
@@ -438,16 +438,46 @@ function hostGetVariablesRaw(opt) {
   } catch (e) { return null; }
 }
 
-/* 供面板 iframe 的 getAllVariables() 调用：每次实时按酒馆助手消息 iframe 的语义合并
-   （global → character → chat → 第 0..floorId 楼消息变量，最后一楼取 swipeId 对应的那条），
-   不依赖快照是否重建过，避免状态栏读到过时的合并变量；宿主 API 完全不可用时返回 null 让调用方回退快照 */
-function computeAllVariablesLive(floorId, swipeId) {
-  let fid = Number(floorId);
-  if (!isFinite(fid) || fid < 0) {
-    fid = dockState.displayedFloorId != null ? Number(dockState.displayedFloorId) : Number((dockState.liveState && dockState.liveState.currentId) || 0);
-  }
+/* 面板当前实际显示的楼层号（宿主权威值）：以渲染记录为准，并校验该楼层仍然存在；
+   楼层被删除 / 快照异常时回退到最新 AI 楼，绝不让 iframe 拿着已删除的楼层号去读变量（读不到会退成空/默认值） */
+function currentDisplayedFloor() {
   const ctx = getCtx();
   const chatArr = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
+  let fid = dockState.displayedFloorId != null ? Number(dockState.displayedFloorId) : Number((dockState.liveState && dockState.liveState.currentId));
+  if (!isFinite(fid) || fid < 0 || fid > chatArr.length - 1 || !chatArr[fid]) {
+    fid = lastAiMessageId();
+  }
+  if (!isFinite(fid) || fid < 0) fid = chatArr.length ? chatArr.length - 1 : 0;
+  return fid;
+}
+
+/* 消息楼层号越界时（例如楼层刚被删除）把 message_id 夹回合法范围，避免酒馆助手 getVariables 直接抛错 */
+function clampMessageOpt(opt) {
+  try {
+    if (!opt || opt.type !== 'message') return null;
+    const id = opt.message_id;
+    if (id === undefined || id === null || id === 'latest') return null;
+    const ctx = getCtx();
+    const arr = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
+    if (!arr.length) return null;
+    let n = Number(id);
+    if (!isFinite(n)) return null;
+    if (n < 0) n = arr.length + n;
+    if (n < 0) n = 0;
+    if (n > arr.length - 1) n = arr.length - 1;
+    if (n === Number(id)) return null;
+    return Object.assign({}, opt, { message_id: n });
+  } catch (e) { return null; }
+}
+
+/* 供面板 iframe 的 getAllVariables() 调用：每次实时按酒馆助手消息 iframe 的语义合并
+   （global → character → chat → 第 0..当前显示楼 消息变量，最后一楼取 swipeId 对应的那条），
+   楼层号以宿主当前显示为准（不信任 iframe 里可能过期的快照），
+   宿主 API 完全不可用时返回 null 让调用方回退快照 */
+function computeAllVariablesLive(floorId, swipeId) {
+  const ctx = getCtx();
+  const chatArr = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
+  const fid = currentDisplayedFloor();
   const out = {};
   let got = false;
   const g = hostGetVariablesRaw({ type: 'global' });
@@ -457,11 +487,17 @@ function computeAllVariablesLive(floorId, swipeId) {
   const cv = hostGetVariablesRaw({ type: 'chat' });
   if (cv) { got = true; Object.assign(out, cv); }
   const end = Math.min(chatArr.length - 1, fid);
-  const sw = (swipeId === undefined || swipeId === null || swipeId === '') ? null : Number(swipeId);
+  let sw = (swipeId === undefined || swipeId === null || swipeId === '') ? null : Number(swipeId);
+  if (sw == null || !isFinite(sw)) {
+    sw = Number((dockState.liveState && dockState.liveState.swipeId) || 0);
+    if (!isFinite(sw)) sw = 0;
+  }
   for (let i = 0; i <= end; i++) {
     const m = chatArr[i];
     if (!m) continue;
-    const mv = messageVarsOfMessage(m, (i === end && sw != null && isFinite(sw)) ? sw : null);
+    let mv = null;
+    if (i === end) mv = messageVarsOfMessage(m, sw);
+    if (!mv) mv = messageVarsOfMessage(m, null);
     if (mv) { got = true; Object.assign(out, mv); }
   }
   if (!got && !chatArr.length) return null;
@@ -471,6 +507,7 @@ function computeAllVariablesLive(floorId, swipeId) {
 function callHostApi(name, args) {
   const a = Array.prototype.slice.call(args || []);
   if (name === '__sdState') return dockState.liveState || {};
+  if (name === '__sdCurrentFloor') return currentDisplayedFloor();
   if (name === '__sdAllVariables') return computeAllVariablesLive(a[0], a[1]);
   if (name === '__sdJquery') { try { return hostWin.jQuery || hostWin.$ || null; } catch (e) { return null; } }
   if (name === '__sdLodash') { try { const lo = hostGlobal('_'); if (lo) return lo; } catch (e) {} try { return hostWin._ || null; } catch (e) { return null; } }
@@ -483,7 +520,19 @@ function callHostApi(name, args) {
     try { if (hostWin && typeof hostWin[name] === 'function') fn = hostWin[name].bind(hostWin); } catch (e) {}
   }
   if (typeof fn !== 'function') throw new Error(name + ' 不可用');
-  const res = fn.apply(null, a);
+  let res;
+  try {
+    res = fn.apply(null, a);
+  } catch (err) {
+    // 楼层刚被删除时，状态栏里仍可能拿着旧 message_id 调 getVariables：夹回合法楼层再读一次，而不是抛错让状态栏显示默认值
+    if (name === 'getVariables') {
+      const fixed = clampMessageOpt(a[0]);
+      if (fixed) res = fn.apply(null, [fixed]);
+      else throw err;
+    } else {
+      throw err;
+    }
+  }
   // 只有真正改变数据/触发命令的接口才需要刷新；读接口、eventEmit 等不再误触发整块刷新
   if (SD_MUTATING[name]) {
     const soft = !!SD_SOFT_MUTATING[name];
@@ -511,6 +560,8 @@ function bindFrameApi(frame, stateOverride) {
     try { if (typeof w.__sdStopEvents !== 'function') { w.__sdStopEvents = function () {}; } } catch (e) {}
 
     w.__sdState = stateOverride || dockState.liveState || null;
+    // 预热帧（相邻 swipe）需要固定用自己的快照；正常显示帧始终读宿主最新状态，避免 iframe 里留着过期快照
+    try { w.__sdPinned = !!stateOverride; } catch (e) {}
     try { if (hostWin.jQuery) { w.jQuery = hostWin.jQuery; w.$ = hostWin.jQuery; } } catch (e) {}
     try { if (hostWin._) w._ = hostWin._; } catch (e) {}
     try { if (!w._) { const lo = hostGlobal('_'); if (lo) w._ = lo; } } catch (e) {}
@@ -522,7 +573,7 @@ function buildBridgeShim(flags) {
   const shim = `(function(){
 var FLAGS=${JSON.stringify(flags || {})};
 var EMPTY={messages:[],latest:{},all:{},chat:{},globals:{global:{},character:{},script:{}},currentId:0,lastId:0,latestId:0,chatLen:0,swipeId:0,swipes:[]};
-function live(){var s=window.__sdState;if(s&&typeof s==='object')return s;if(HOST&&HOST.getState){try{var h=HOST.getState();if(h&&typeof h==='object')return h;}catch(e){}}return EMPTY;}
+function live(){if(!window.__sdPinned&&HOST&&HOST.getState){try{var h=HOST.getState();if(h&&typeof h==='object')return h;}catch(e){}}var s=window.__sdState;if(s&&typeof s==='object')return s;if(HOST&&HOST.getState){try{var h2=HOST.getState();if(h2&&typeof h2==='object')return h2;}catch(e){}}return EMPTY;}
 var HOST=null;try{HOST=(window.parent&&window.parent.__ST_STATUS_DOCK_HOST__)||null;}catch(e){}
 var pending={},seq=0;
 window.addEventListener("message",function(ev){var d=ev.data;if(!d||d.__stStatusDock!=="result")return;var p=pending[d.id];if(!p)return;delete pending[d.id];if(d.ok)p.resolve(d.result);else p.reject(new Error(d.error||"call failed"));});
@@ -547,8 +598,8 @@ window.iframe_events={MESSAGE_IFRAME_RENDER_STARTED:"message_iframe_render_start
 function msgs(){var S=live();return Array.isArray(S.messages)?S.messages:[];}
 function chatLen(){var S=live();return Number(S.chatLen||0)||msgs().length;}
 function byId(id){var a=msgs();for(var i=0;i<a.length;i++){if(a[i].message_id===id)return a[i];}return null;}
-function normId(v){var S=live();if(v===undefined||v===null||v===""||v==="latest")return S.latestId;var n=Number(v);if(!isFinite(n))return S.latestId;if(n<0)n=chatLen()+n;return n;}
-function msgVars(id){var S=live();if(id===S.currentId)return S.latest||{};var m=byId(id);return (m&&m.data)||{};}
+function normId(v){var S=live();var total=chatLen();if(v===undefined||v===null||v===""||v==="latest")return S.latestId;var n=Number(v);if(!isFinite(n))return S.latestId;if(n<0)n=total+n;if(n<0)n=0;if(total>0&&n>total-1)n=total-1;return n;}
+function msgVars(id){var S=live();var total=chatLen();if(id===S.currentId)return S.latest||{};var m=byId(id);if(m)return m.data||{};if(total>0&&id===total-1)return S.latest||{};return {};}
 window.getVariables=function(opt){var r=hostCall('getVariables',arguments);if(r.ok&&r.v&&typeof r.v==='object')return r.v;var S=live();opt=opt||{};var t=opt.type||"chat";
 if(t==="message")return msgVars(normId(opt.message_id));
 if(t==="chat")return S.chat||{};
@@ -557,9 +608,9 @@ if(t==="character")return (S.globals&&S.globals.character)||{};
 if(t==="script")return (S.globals&&S.globals.script)||{};
 return S.all||{};};
 window.getAllVariables=function(){var S=live();var r=hostCall('__sdAllVariables',[S.currentId,S.swipeId]);if(r.ok&&r.v&&typeof r.v==='object')return r.v;return S.all||{};};
-window.getCurrentMessageId=function(){return live().currentId;};
-window.getLastMessageId=function(){return live().lastId;};
-window.getIframeName=function(){return 'TH-message--'+live().currentId+'--0';};
+window.getCurrentMessageId=function(){var r=hostCall('__sdCurrentFloor',[]);if(r.ok&&typeof r.v==='number'&&isFinite(r.v))return r.v;return live().currentId;};
+window.getLastMessageId=function(){var r=hostCall('getLastMessageId',[]);if(r.ok&&typeof r.v==='number'&&isFinite(r.v))return r.v;return live().lastId;};
+window.getIframeName=function(){return 'TH-message--'+window.getCurrentMessageId()+'--0';};
 window.eventOn=function(t,l){var r=hostCall('eventOn',arguments);if(r.ok){if(r.v&&typeof r.v.stop==='function')evStops.push(r.v);return r.v||{stop:function(){}};}return {stop:function(){}};};
 window.eventOnce=function(t,l){var r=hostCall('eventOnce',arguments);if(r.ok){if(r.v&&typeof r.v.stop==='function')evStops.push(r.v);return r.v||{stop:function(){}};}return {stop:function(){}};};
 window.eventRemoveListener=function(t,l){var r=hostCall('eventRemoveListener',arguments);return r.ok?r.v:undefined;};
@@ -596,11 +647,11 @@ res=res||{};return call("replaceVariables",[res,opt]).then(function(){return res
 window.deleteVariable=function(key,opt){var r=hostCall('deleteVariable',arguments);if(r.ok)return r.v;return call("deleteVariable",[String(key),opt||{type:"chat"}]).then(function(){return true;});};
 window.Mvu=(function(){
 var stub={events:{VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",COMMAND_PARSED:"mag_command_parsed",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",BEFORE_MESSAGE_UPDATE:"mag_before_message_update"},
-getMvuData:function(opt){var S=live();return window.getVariables(opt||{type:"message",message_id:S.currentId});},
-getCurrentMvuData:function(){var S=live();return window.getVariables({type:"message",message_id:S.currentId});},
-parseMessage:function(text,old){var S=live();return call("parseMessage",[String(text),old||window.getVariables({type:"message",message_id:S.currentId})]);},
-replaceMvuData:function(data,opt){var S=live();return call("replaceMvuData",[data||{},opt||{type:"message",message_id:S.currentId}]).then(function(){return true;});},
-replaceCurrentMvuData:function(data){var S=live();return window.Mvu.replaceMvuData(data,{type:"message",message_id:S.currentId});}};
+getMvuData:function(opt){return window.getVariables(opt||{type:"message",message_id:window.getCurrentMessageId()});},
+getCurrentMvuData:function(){return window.getVariables({type:"message",message_id:window.getCurrentMessageId()});},
+parseMessage:function(text,old){return call("parseMessage",[String(text),old||window.getVariables({type:"message",message_id:window.getCurrentMessageId()})]);},
+replaceMvuData:function(data,opt){return call("replaceMvuData",[data||{},opt||{type:"message",message_id:window.getCurrentMessageId()}]).then(function(){return true;});},
+replaceCurrentMvuData:function(data){return window.Mvu.replaceMvuData(data,{type:"message",message_id:window.getCurrentMessageId()});}};
 // 宿主页面上挂着 MVU 脚本暴露的真实 Mvu 接口时优先使用（与聊天正文里的状态栏完全一致），读不到再退回内置实现
 var PM=null;try{PM=(window.parent&&window.parent.Mvu)||null;}catch(e){}
 if(PM&&typeof PM==='object'){
@@ -2865,6 +2916,8 @@ function watchFrameResize(frame, item) {
 
 function createFrame(item, doc, isSwap) {
   const frame = hostDoc.createElement('iframe');
+  // 每次重建发一个序号：连续触发多次刷新时，先创建但后加载完的旧帧不能把新帧顶掉（否则会停在旧楼层的快照上）
+  const seq = (item.frameSeq = (item.frameSeq || 0) + 1);
   frame.className = 'st-sd-frame';
   frame.setAttribute('allowtransparency', 'true');
   if (isSwap) {
@@ -2879,6 +2932,10 @@ function createFrame(item, doc, isSwap) {
     if (done) return;
     if (!frame.parentNode) return;
     done = true;
+    if (item.frameSeq !== seq) {
+      try { frame.parentNode.removeChild(frame); } catch (e) {}
+      return;
+    }
     try { bindFrameApi(frame); } catch (e) {}
     if (isSwap) {
       // 先按新内容量好高度再交换：旧内容一直留到新内容首屏就绪，交换瞬间不闪、不跳高度
@@ -3049,9 +3106,35 @@ function startVarWatch() {
       try {
         let snap = buildSnapshot();
         const fid = dockState.displayedFloorId;
-        if (fid != null && snap && Number(snap.currentId) !== Number(fid)) {
-          const fs = makeFloorSnapshot(snap, fid);
-          if (fs) snap = fs;
+        if (fid != null) {
+          const ctx = getCtx();
+          const chatArr = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
+          // 正在显示的楼层被删掉了（或快照里的楼层号失效）：立刻按最新楼重建，绝不停在已删除楼层的快照上
+          if (!chatArr[fid] || !snap || !isFinite(Number(snap.currentId)) || Number(snap.currentId) < 0) {
+            dockState.varSig = '';
+            dockState.forceRebuild = true;
+            scheduleDockRefresh(0);
+            return;
+          }
+          if (Number(snap.currentId) !== Number(fid)) {
+            if (dockState.fallbackFloor != null) {
+              // 回退显示旧楼层：保持那一楼的视角
+              const fs = makeFloorSnapshot(snap, fid);
+              if (fs) snap = fs;
+              else {
+                dockState.varSig = '';
+                dockState.forceRebuild = true;
+                scheduleDockRefresh(0);
+                return;
+              }
+            } else {
+              // 非回退模式下最新楼变了（新消息 / 删除 / 切 swipe）：直接按最新楼重建
+              dockState.varSig = '';
+              dockState.forceRebuild = true;
+              scheduleDockRefresh(0);
+              return;
+            }
+          }
         }
         const sig = computeVarSig(snap);
         if (!sig) return;
@@ -3094,12 +3177,19 @@ function adoptWarm(item) {
   const wf = item.warm && item.warm.frame;
   if (!wf) return false;
   item.warm = null;
+  item.frameSeq = (item.frameSeq || 0) + 1;
   const old = item.frame;
   wf.className = 'st-sd-frame';
   wf.removeAttribute('tabindex');
   wf.removeAttribute('aria-hidden');
   wf.style.height = '';
-  try { if (wf.contentWindow) wf.contentWindow.__sdState = dockState.liveState; } catch (e) {}
+  try {
+    if (wf.contentWindow) {
+      // 预热帧转正：解除快照固定，改读宿主最新状态（避免沿用预热时的旧快照）
+      wf.contentWindow.__sdPinned = false;
+      wf.contentWindow.__sdState = dockState.liveState;
+    }
+  } catch (e) {}
   item.frame = wf;
   fitFrame(wf, item);
   if (old && old.parentNode === item.wrap) {
@@ -3548,7 +3638,12 @@ function initDock() {
   hookTavernEvent('MESSAGE_EDITED', refreshFast);
   hookTavernEvent('MESSAGE_UPDATED', refreshFast);
   hookTavernEvent('MESSAGE_SWIPED', refreshFast);
-  hookTavernEvent('MESSAGE_DELETED', refreshFast);
+  hookTavernEvent('MESSAGE_DELETED', () => {
+    // 楼层被删除后显示楼层可能整体前移：强制按最新楼重建，不复用旧 iframe
+    dockState.forceRebuild = true;
+    dockState.varSig = '';
+    refreshFast();
+  });
   // MVU 等变量引擎写完变量后会 setChatMessages(refresh:'affected') 重渲染楼层（正文里的状态栏就是靠这个刷新的），
   // 这里跟它同步刷新，不再只依赖 700ms 轮询
   hookTavernEvent('CHARACTER_MESSAGE_RENDERED', refreshSoft);
