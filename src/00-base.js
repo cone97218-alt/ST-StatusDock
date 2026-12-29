@@ -400,7 +400,7 @@ function makeSwipeSnapshot(base, k) {
 }
 
 /* ---- 宿主（酒馆助手脚本 iframe）真实 API 直通：面板 iframe 与宿主同源，可以直接同步调用 ---- */
-const SD_API_NAMES = ['getVariables','getAllVariables','replaceVariables','updateVariablesWith','insertOrAssignVariables','insertVariables','deleteVariable','getChatMessages','setChatMessages','setChatMessage','createChatMessages','deleteChatMessages','rotateChatMessages','getLorebookEntries','getLorebookEntry','createLorebookEntries','deleteLorebookEntries','setLorebookEntries','updateLorebookEntriesWith','replaceLorebookEntries','getLorebooks','getLorebook','getLorebookSettings','setLorebookSettings','getWorldbook','getWorldbookNames','getCharWorldbookNames','getGlobalWorldbookNames','getChatWorldbookName','getCharLorebooks','getGlobalLorebooks','getCharacterLorebooks','getChatLorebookName','updateWorldbookWith','replaceWorldbook','createWorldbook','deleteWorldbook','getCharacter','getCharacters','getCharacterNames','getCurrentCharacterName','getCurrentCharacterId','getPreset','getPresetNames','getTavernRegexes','formatAsTavernRegexedString','substitudeMacros','substituteParams','triggerSlash','generate','generateRaw','getButtonEvent','injectPrompts','uninjectPrompts','getScriptId','getIframeName','eventEmit','getLorebookEntries','getWorldbookEntries','setWorldbookEntries','updateWorldbookWith','getChatMessages','getVariables'];
+const SD_API_NAMES = ['getVariables','getAllVariables','replaceVariables','updateVariablesWith','insertOrAssignVariables','insertVariables','deleteVariable','getChatMessages','setChatMessages','setChatMessage','createChatMessages','deleteChatMessages','rotateChatMessages','getLorebookEntries','getLorebookEntry','createLorebookEntries','deleteLorebookEntries','setLorebookEntries','updateLorebookEntriesWith','replaceLorebookEntries','getLorebooks','getLorebook','getLorebookSettings','setLorebookSettings','getWorldbook','getWorldbookNames','getCharWorldbookNames','getGlobalWorldbookNames','getChatWorldbookName','getCharLorebooks','getGlobalLorebooks','getCharacterLorebooks','getChatLorebookName','updateWorldbookWith','replaceWorldbook','createWorldbook','deleteWorldbook','getCharacter','getCharacters','getCharacterNames','getCurrentCharacterName','getCurrentCharacterId','getPreset','getPresetNames','getTavernRegexes','formatAsTavernRegexedString','substitudeMacros','substituteParams','triggerSlash','generate','generateRaw','getButtonEvent','injectPrompts','uninjectPrompts','getScriptId','getIframeName','eventEmit','eventOn','eventOnce','eventRemoveListener','eventMakeLast','eventMakeFirst','eventClearEvent','eventClearListener','eventClearAll','getLorebookEntries','getWorldbookEntries','setWorldbookEntries','updateWorldbookWith','getChatMessages','getVariables'];
 const SD_MUTATING = {replaceVariables:1,updateVariablesWith:1,insertOrAssignVariables:1,insertVariables:1,deleteVariable:1,setChatMessages:1,setChatMessage:1,createChatMessages:1,deleteChatMessages:1,rotateChatMessages:1,replaceMvuData:1,parseMessage:1,createLorebookEntries:1,deleteLorebookEntries:1,setLorebookEntries:1,updateLorebookEntriesWith:1,replaceLorebookEntries:1,updateWorldbookWith:1,replaceWorldbook:1,createWorldbook:1,deleteWorldbook:1,triggerSlash:1,setLorebookSettings:1};
 const SD_SOFT_MUTATING = {replaceVariables:1,updateVariablesWith:1,insertOrAssignVariables:1,insertVariables:1,deleteVariable:1,replaceMvuData:1,parseMessage:1};
 const hostApiCache = {};
@@ -428,14 +428,22 @@ function callHostApi(name, args) {
   }
   if (typeof fn !== 'function') throw new Error(name + ' 不可用');
   const res = fn.apply(null, a);
-  // 状态栏自己改变量：只把新状态推给现有 iframe（对齐酒馆里点按钮改变量的行为，不重建、不闪）；
-  // 改消息/世界书/斜杠命令等仍然整体刷新
-  const soft = !!SD_SOFT_MUTATING[name];
-  const after = () => { if (soft) scheduleSoftRefresh(60); else scheduleDockRefresh(250); };
-  if (res && typeof res.then === 'function') {
-    try { res.then(after, () => {}); } catch (e) {}
-  } else if (SD_MUTATING[name]) {
-    after();
+  // 只有真正改变数据/触发命令的接口才需要刷新；读接口、eventEmit 等不再误触发整块刷新
+  if (SD_MUTATING[name]) {
+    const soft = !!SD_SOFT_MUTATING[name];
+    const after = () => {
+      try {
+        // 状态栏/游戏弹层自己改变量：同步把新快照推给现有 iframe（不重建、不闪），
+        // 这样紧接着触发的卡片自定义事件（如 ravenwood:stat_ReloadUI）里读 getVariables 就能拿到新值
+        if (soft) refreshLiveStateNow();
+        else scheduleDockRefresh(250);
+      } catch (e) {}
+    };
+    if (res && typeof res.then === 'function') {
+      try { res.then(after, () => {}); } catch (e) {}
+    } else {
+      after();
+    }
   }
   return res;
 }
@@ -444,6 +452,7 @@ function bindFrameApi(frame, stateOverride) {
     const w = frame.contentWindow;
     if (!w) return;
     w.__sdCall = callHostApi;
+    try { if (typeof w.__sdStopEvents !== 'function') { w.__sdStopEvents = function () {}; } } catch (e) {}
 
     w.__sdState = stateOverride || dockState.liveState || null;
     try { if (hostWin.jQuery) { w.jQuery = hostWin.jQuery; w.$ = hostWin.jQuery; } } catch (e) {}
@@ -475,6 +484,10 @@ try{if(!window._){var lr=hostCall('__sdLodash',[]);if(lr.ok&&lr.v){window._=lr.v
 var evStops=[];
 function stopEvents(){for(var i=0;i<evStops.length;i++){try{evStops[i]&&evStops[i].stop&&evStops[i].stop();}catch(e){}}evStops=[];}
 window.addEventListener('pagehide',stopEvents);
+window.__sdStopEvents=stopEvents;
+// 和酒馆助手消息 iframe 一样提供事件常量表：卡片脚本会用 tavern_events.XXX / iframe_events.XXX 注册监听
+window.tavern_events={APP_READY:"app_ready",EXTRAS_CONNECTED:"extras_connected",MESSAGE_SWIPED:"message_swiped",MESSAGE_SENT:"message_sent",MESSAGE_RECEIVED:"message_received",MESSAGE_EDITED:"message_edited",MESSAGE_DELETED:"message_deleted",MESSAGE_UPDATED:"message_updated",MESSAGE_FILE_EMBEDDED:"message_file_embedded",MESSAGE_REASONING_EDITED:"message_reasoning_edited",MESSAGE_REASONING_DELETED:"message_reasoning_deleted",MESSAGE_SWIPE_DELETED:"message_swipe_deleted",MORE_MESSAGES_LOADED:"more_messages_loaded",IMPERSONATE_READY:"impersonate_ready",CHAT_CHANGED:"chat_id_changed",GENERATION_AFTER_COMMANDS:"GENERATION_AFTER_COMMANDS",GENERATION_STARTED:"generation_started",GENERATION_STOPPED:"generation_stopped",GENERATION_ENDED:"generation_ended",SD_PROMPT_PROCESSING:"sd_prompt_processing",EXTENSIONS_FIRST_LOAD:"extensions_first_load",EXTENSION_SETTINGS_LOADED:"extension_settings_loaded",SETTINGS_LOADED:"settings_loaded",SETTINGS_UPDATED:"settings_updated",MOVABLE_PANELS_RESET:"movable_panels_reset",SETTINGS_LOADED_BEFORE:"settings_loaded_before",SETTINGS_LOADED_AFTER:"settings_loaded_after",CHATCOMPLETION_SOURCE_CHANGED:"chatcompletion_source_changed",CHATCOMPLETION_MODEL_CHANGED:"chatcompletion_model_changed",OAI_PRESET_CHANGED_BEFORE:"oai_preset_changed_before",OAI_PRESET_CHANGED_AFTER:"oai_preset_changed_after",OAI_PRESET_EXPORT_READY:"oai_preset_export_ready",OAI_PRESET_IMPORT_READY:"oai_preset_import_ready",WORLDINFO_SETTINGS_UPDATED:"worldinfo_settings_updated",WORLDINFO_UPDATED:"worldinfo_updated",CHARACTER_EDITOR_OPENED:"character_editor_opened",CHARACTER_EDITED:"character_edited",CHARACTER_PAGE_LOADED:"character_page_loaded",USER_MESSAGE_RENDERED:"user_message_rendered",CHARACTER_MESSAGE_RENDERED:"character_message_rendered",FORCE_SET_BACKGROUND:"force_set_background",CHAT_DELETED:"chat_deleted",CHAT_CREATED:"chat_created",GENERATE_BEFORE_COMBINE_PROMPTS:"generate_before_combine_prompts",GENERATE_AFTER_COMBINE_PROMPTS:"generate_after_combine_prompts",GENERATE_AFTER_DATA:"generate_after_data",WORLD_INFO_ACTIVATED:"world_info_activated",TEXT_COMPLETION_SETTINGS_READY:"text_completion_settings_ready",CHAT_COMPLETION_SETTINGS_READY:"chat_completion_settings_ready",CHAT_COMPLETION_PROMPT_READY:"chat_completion_prompt_ready",CHARACTER_FIRST_MESSAGE_SELECTED:"character_first_message_selected",CHARACTER_DELETED:"characterDeleted",CHARACTER_DUPLICATED:"character_duplicated",CHARACTER_RENAMED:"character_renamed",CHARACTER_RENAMED_IN_PAST_CHAT:"character_renamed_in_past_chat",SMOOTH_STREAM_TOKEN_RECEIVED:"stream_token_received",STREAM_TOKEN_RECEIVED:"stream_token_received",STREAM_REASONING_DONE:"stream_reasoning_done",FILE_ATTACHMENT_DELETED:"file_attachment_deleted",WORLDINFO_FORCE_ACTIVATE:"worldinfo_force_activate",OPEN_CHARACTER_LIBRARY:"open_character_library",ONLINE_STATUS_CHANGED:"online_status_changed",IMAGE_SWIPED:"image_swiped",CONNECTION_PROFILE_LOADED:"connection_profile_loaded",CONNECTION_PROFILE_CREATED:"connection_profile_created",CONNECTION_PROFILE_DELETED:"connection_profile_deleted",CONNECTION_PROFILE_UPDATED:"connection_profile_updated",TOOL_CALLS_PERFORMED:"tool_calls_performed"};
+window.iframe_events={MESSAGE_IFRAME_RENDER_STARTED:"message_iframe_render_started",MESSAGE_IFRAME_RENDER_ENDED:"message_iframe_render_ended",GENERATION_REQUESTED:"js_generation_requested",GENERATION_STARTED:"js_generation_started",STREAM_TOKEN_RECEIVED_FULLY:"js_stream_token_received_fully",STREAM_TOKEN_RECEIVED_INCREMENTALLY:"js_stream_token_received_incrementally",GENERATION_ENDED:"js_generation_ended"};
 function msgs(){var S=live();return Array.isArray(S.messages)?S.messages:[];}
 function chatLen(){var S=live();return Number(S.chatLen||0)||msgs().length;}
 function byId(id){var a=msgs();for(var i=0;i<a.length;i++){if(a[i].message_id===id)return a[i];}return null;}
@@ -490,10 +503,10 @@ return S.all||{};};
 window.getAllVariables=function(){return live().all||{};};
 window.getCurrentMessageId=function(){return live().currentId;};
 window.getLastMessageId=function(){return live().lastId;};
-window.eventOn=function(t,l){var r=hostCall('eventOn',arguments);if(r.ok){evStops.push(r.v);return r.v;}return {stop:function(){}};};
-window.eventOnce=function(t,l){var r=hostCall('eventOnce',arguments);if(r.ok)return r.v;return {stop:function(){}};};
-window.eventRemoveListener=function(t,l){return hostCall('eventRemoveListener',arguments);};
-window.eventEmit=function(t){return hostCall('eventEmit',arguments);};
+window.eventOn=function(t,l){var r=hostCall('eventOn',arguments);if(r.ok){if(r.v&&typeof r.v.stop==='function')evStops.push(r.v);return r.v||{stop:function(){}};}return {stop:function(){}};};
+window.eventOnce=function(t,l){var r=hostCall('eventOnce',arguments);if(r.ok){if(r.v&&typeof r.v.stop==='function')evStops.push(r.v);return r.v||{stop:function(){}};}return {stop:function(){}};};
+window.eventRemoveListener=function(t,l){var r=hostCall('eventRemoveListener',arguments);return r.ok?r.v:undefined;};
+window.eventEmit=function(){var r=hostCall('eventEmit',arguments);if(r.ok)return r.v;return Promise.resolve();};
 window.getChatMessages=function(arg,opt){var S=live();opt=opt||{};
 var a=msgs(),total=chatLen();
 var role=opt.role||"all",hide=opt.hide_state||"all",inc=!!opt.include_swipes;

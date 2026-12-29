@@ -16,7 +16,8 @@
   - 内联 HTML 状态栏（`div + style`）：保留原正则，自动解析根元素选择器并在正文里 CSS `display:none` 隐藏（直接移出文档流、不占位不重排），同时把只剩状态栏的空壳 `<p>` / `<pre>` 包裹块一起收掉；
   - 整页 HTML 状态栏（`<!DOCTYPE>/<html>`，酒馆助手会渲染成 iframe）或拿不到根选择器：停用原正则，并自动加一条「隐藏占位符」正则（`findRegex` → 空），正文里不留占位；关闭/取消勾选时还原。
 - **多状态栏标签页**：同时勾选多个来源时，面板顶部变成一排简洁的胶囊标签页（当前项用主题强调色淡染 + 小圆点，可横向滑动、不带粗重分割条），点标签切换；当前 swipe 里没有命中占位符的来源直接不显示——不出提示、不占位、标签页里也不出现（只有一个来源有内容时不显示标签栏）。
-- **变量状态栏可交互**：iframe 内对变量的修改会经桥接写回酒馆（`replaceVariables / updateVariablesWith / insertOrAssignVariables / deleteVariable / Mvu.replaceMvuData / Mvu.parseMessage / setChatMessages / triggerSlash`），写回后自动用新快照重建当前标签页，状态栏里点按钮改完变量立刻能看到新数值。
+- **变量状态栏可交互**：iframe 内对变量的修改会经桥接写回酒馆（`replaceVariables / updateVariablesWith / insertOrAssignVariables / deleteVariable / Mvu.replaceMvuData / Mvu.parseMessage / setChatMessages / triggerSlash`）；写回后**同步**把最新状态推给当前 iframe（不重建、不闪、不重排），状态栏自己的事件回调里读 `getVariables` 立刻就是新值；面板打开期间每 700ms 轻量比对一次「当前显示楼层」的变量签名，别的脚本/游戏直接写变量却没发任何事件时也会自动刷新。
+- **事件桥接与酒馆一致**：面板 iframe 里的 `eventOn / eventOnce / eventRemoveListener / eventEmit / eventMakeLast / eventMakeFirst` 直通酒馆助手事件总线，并提供 `tavern_events` / `iframe_events` 常量表（卡片脚本用它们监听消息事件/自定义事件后能正常自我刷新）；重建/销毁 iframe 时自动 `stop()` 旧监听，监听器不会越积越多。
 - **调出方式**：侧边栏（屏幕边缘可拖拽小标签，松手吸附左/右边缘，可拖到任意纵向位置，位置记忆）/ 斜杠命令（输入框发 `/状态栏`）。标签点击带 12px 抖动容差：轻点时的轻微位移仍算点击、不会误触发拖动；即使 pointer 事件被其他脚本拦截，click 也能正常打开；真正拖动后才屏蔽随后的误触 click。 关闭方式：面板右上角圆形收起按钮（无底色，只留主题色箭头，左右停靠自动翻转）、**点面板外空白处**（侧边栏模式遮罩透明、不压暗聊天）、`Esc`、斜杠命令再次输入切换。标签的 pointer 事件会 `stopPropagation`，尽量不与翻页类插件冲突。
 - **面板尺寸**：窗口 / 全屏；面板宽度 300–620px。
 - **侧边标签外观**：标签文字（**按角色卡分别保存**，切换角色卡自动切换）、图标（12 个手绘线性 SVG：面板 / 书页 / 羽毛笔 / 星芒 / 火花 / 月牙 / 莲花 / 叶片 / 浪花 / 罗盘 / 菱形 / 三条）、主题（跟随酒馆主题 / 星月夜·梵高 / 向日葵·梵高 / 睡莲·莫奈 / 睡莲池·莫奈 / 春日杏花·莫奈 / 罂粟花田·莫奈 / 干草堆·夏末·莫奈 / 普尔维尔悬崖·莫奈 / 国会大厦·雾·莫奈 / 千里江山·青绿山水 / 穆夏·新艺术 / 神奈川冲浪·浮世绘）。配色从芝加哥艺术博物馆 / 维基共享的公有领域原作实际取色，并把原画裁切的小条（72×216，几 KB）内嵌为标签底纹，不依赖外链图床。

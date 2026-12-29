@@ -111,6 +111,10 @@ const dockState = {
   opening: false,
   hasSources: null,
   softTimer: 0,
+  fallbackFloor: null,
+  displayedFloorId: null,
+  varSig: '',
+  varTimer: 0,
   prewarmTimer: 0,
   lastEmptyToast: 0,
   tabPos: null,
@@ -607,7 +611,8 @@ function cleanupFrameOverlay(frame) {
   try {
     const cw = frame.contentWindow;
     if (!cw) return;
-    if (typeof cw.activeOverlayClose === 'function') cw.activeOverlayClose();
+    try { if (typeof cw.activeOverlayClose === 'function') cw.activeOverlayClose(); } catch (e) {}
+    try { if (typeof cw.__sdStopEvents === 'function') cw.__sdStopEvents(); } catch (e) {}
   } catch (e) {}
 }
 
@@ -689,6 +694,50 @@ function computeSnapSig(snapshot) {
     };
     return hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.raw, slim(snapshot.latest), snapshot.chat, snapshot.globals]));
   } catch (e) { return ''; }
+}
+
+/* 只看「变量」的签名（不含正文/楼层号）：用于轮询发现没有事件通知的外部变量写入 */
+function computeVarSig(snapshot) {
+  try {
+    const v = snapshot && snapshot.latest;
+    let slim = v;
+    if (v && typeof v === 'object' && (v.schema !== undefined || v.initialized_lorebooks !== undefined)) {
+      slim = {};
+      for (const k in v) { if (k === 'schema' || k === 'initialized_lorebooks') continue; slim[k] = v[k]; }
+    }
+    return hashKey(JSON.stringify([slim, snapshot && snapshot.chat, snapshot && snapshot.globals]));
+  } catch (e) { return ''; }
+}
+
+/* 面板打开期间低频检查「当前显示楼层」的变量：别的脚本/游戏直接改变量却没发任何事件时，也能及时刷新 */
+function startVarWatch() {
+  if (dockState.varTimer || disposed) return;
+  try {
+    dockState.varTimer = hostWin.setInterval(() => {
+      if (disposed || !settings.enabled || !dockState.open) return;
+      try {
+        let snap = buildSnapshot();
+        const fid = dockState.displayedFloorId;
+        if (fid != null && snap && Number(snap.currentId) !== Number(fid)) {
+          const fs = makeFloorSnapshot(snap, fid);
+          if (fs) snap = fs;
+        }
+        const sig = computeVarSig(snap);
+        if (!sig) return;
+        if (!dockState.varSig) { dockState.varSig = sig; return; }
+        if (sig !== dockState.varSig) {
+          dockState.varSig = sig;
+          scheduleDockRefresh(0);
+        }
+      } catch (e) {}
+    }, 700);
+  } catch (e) { dockState.varTimer = 0; }
+}
+
+function stopVarWatch() {
+  if (!dockState.varTimer) return;
+  try { hostWin.clearInterval(dockState.varTimer); } catch (e) {}
+  dockState.varTimer = 0;
 }
 
 function dropWarm(item) {
@@ -875,10 +924,16 @@ function renderDockCore() {
   syncTabs(visibleNames);
   // 当前 swipe 没有任何可显示的状态栏：不要留着空的透明面板/遮罩挡住酒馆，直接收起
   if (!matched.length) {
+    dockState.fallbackFloor = null;
+    dockState.displayedFloorId = null;
+    dockState.varSig = '';
     setFloorNote('');
     if (dockState.open) closeDock();
     return;
   }
+  dockState.fallbackFloor = floorFallback ? Number(snapshot.currentId) : null;
+  dockState.displayedFloorId = Number(snapshot.currentId);
+  dockState.varSig = computeVarSig(snapshot);
   setFloorNote(floorFallback ? ('当前楼暂无状态栏 · 显示第 ' + (Number(snapshot.currentId || 0) + 1) + ' 楼') : '');
 
   const visible = activeCand ? [{ cand: activeCand, html: activeHtml }] : [];
@@ -941,24 +996,37 @@ function renderDockCore() {
   });
 }
 
-/* 状态栏自己改变量后的轻量刷新：只把新状态对象推给现有 iframe，不重建 iframe（不闪、不重排） */
+/* 立即重建「当前正在显示的那一楼 / swipe」的快照并推给现有 iframe（不重建 iframe、不重排、不闪）。
+   状态栏或游戏弹层自己改变量后调用：卡片紧接着触发的自定义事件里读 getVariables / getChatMessages 能立刻拿到新值 */
+function refreshLiveStateNow() {
+  if (disposed || !settings.enabled) return;
+  try {
+    let snap = buildSnapshot();
+    // 面板正在显示「往前某一楼」的回退状态栏时，保持那一楼的视角，不要被当前正在生成的楼层覆盖
+    const fid = dockState.displayedFloorId;
+    if (fid != null && snap && Number(snap.currentId) !== Number(fid)) {
+      const fs = makeFloorSnapshot(snap, fid);
+      if (fs) snap = fs;
+    }
+    dockState.liveState = snap;
+    // 记录已推送的变量签名：这是「自己写」的，不触发轮询重建（卡片自己会重渲染）
+    dockState.varSig = computeVarSig(snap);
+    Object.keys(dockState.items).forEach((n) => {
+      const it = dockState.items[n];
+      if (!it) return;
+      try { if (it.frame && it.frame.contentWindow) it.frame.contentWindow.__sdState = snap; } catch (e) {}
+    });
+  } catch (e) {}
+}
+
+/* 异步写入（postMessage 回退路径）后的轻量刷新：防抖后推最新状态 */
 function scheduleSoftRefresh(delay) {
   if (disposed) return;
   if (dockState.softTimer) clearLater(dockState.softTimer);
   dockState.softTimer = later(() => {
     dockState.softTimer = 0;
     if (!settings.enabled || !dockState.open) return;
-    try {
-      const snapshot = buildSnapshot();
-      dockState.liveState = snapshot;
-      // 只把新状态推给现有 iframe；故意不改 item.sig——item.sig 记录的是「iframe 当前实际渲染出来的状态」，
-      // 这样之后任何外部事件（新楼层、MVU 变量更新等）只要状态和已渲染的不一致，仍会正常重建，不会因为提前同步签名而漏掉更新
-      Object.keys(dockState.items).forEach((n) => {
-        const it = dockState.items[n];
-        if (!it) return;
-        try { if (it.frame && it.frame.contentWindow) it.frame.contentWindow.__sdState = snapshot; } catch (e) {}
-      });
-    } catch (e) {}
+    refreshLiveStateNow();
   }, typeof delay === 'number' ? delay : 60);
 }
 
@@ -1026,6 +1094,7 @@ function openDock() {
   dockState.open = true;
   syncDockUi();
   startFitTimer();
+  startVarWatch();
   // 滑入后再静默刷新一次，接住动画期间可能到来的新数据
   later(() => {
     if (!dockState.open || !settings.enabled) return;
@@ -1040,6 +1109,7 @@ function openDock() {
 function closeDock() {
   dockState.open = false;
   stopFitTimer();
+  stopVarWatch();
   syncDockUi();
 }
 
@@ -1270,6 +1340,7 @@ function unmountDockApp() {
   } catch (e) {}
   Object.keys(dockState.items).forEach((n) => removeItem(n));
   stopFitTimer();
+  stopVarWatch();
   try { unregisterDockCommand(); } catch (e) {}
   try {
     if (callBridgeHandler) hostWin.removeEventListener('message', callBridgeHandler);
