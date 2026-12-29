@@ -149,8 +149,7 @@ function writeModifiedCards(obj) {
   } catch (e) {}
 }
 
-/* 消息楼层变量里由 MVU 等变量框架维护的键：它们必须来自「当前楼层 + 当前 swipe」的消息变量，
-   聊天变量里可能残留着别的 swipe（上一次被解析/更新的那条）镜像过来的旧值，不能拿来用 */
+/* 消息楼层变量里由 MVU 等变量框架维护的键（仅用于旧逻辑兼容引用，不再从聊天变量里剥离） */
 const MVU_MIRROR_KEYS = ['stat_data', 'display_data', 'delta_data', 'schema', 'initialized_lorebooks'];
 const SNAP_VAR_FLOORS = 4;
 
@@ -161,6 +160,46 @@ function hasVars(o) {
     if (o[keys[i]] !== undefined) return true;
   }
   return false;
+}
+
+/* 取某条消息「指定 swipe」的消息楼层变量（酒馆助手存于 chat[i].variables[swipe_id]；旧格式直接是对象） */
+function messageVarsOfMessage(m, swipeOverride) {
+  if (!m || typeof m !== 'object') return null;
+  const sid = swipeOverride != null ? Number(swipeOverride) : Number(m.swipe_id || 0);
+  const v = m.variables;
+  if (!v || typeof v !== 'object') return null;
+  if (Array.isArray(v)) {
+    const x = v[sid];
+    return x && typeof x === 'object' ? x : null;
+  }
+  if (Object.prototype.hasOwnProperty.call(v, sid)) {
+    const x = v[sid];
+    if (x && typeof x === 'object') return x;
+  }
+  // 旧式：整个 variables 就是这一楼的变量对象
+  return v;
+}
+
+/* 与酒馆助手消息 iframe 内 getAllVariables() 的语义保持一致：
+   依次浅合并 global → character → chat → 第 0..endId 楼各自的消息变量（后面的楼层覆盖前面的）。
+   关键点：不再从聊天变量里剥离 stat_data / display_data 等键，也不再用「当前楼消息变量」去覆盖聊天变量。
+   有些变量框架（数据即时更新类）只把最新数据写在聊天变量里，消息楼层变量可能是空的或滞后的；
+   以前剥离后会拿到空值/旧值，状态栏就永远显示过时数据。 */
+function composeAllVariables(globals, chatVars, chatArr, endId, endSwipe) {
+  const g = globals || {};
+  const out = Object.assign({}, g.global || {}, g.character || {}, g.script || {}, chatVars || {});
+  const arr = Array.isArray(chatArr) ? chatArr : [];
+  let end = Number(endId);
+  if (!isFinite(end) || end < 0) end = arr.length - 1;
+  if (end > arr.length - 1) end = arr.length - 1;
+  const sw = (endSwipe === undefined || endSwipe === null || endSwipe === '') ? null : Number(endSwipe);
+  for (let i = 0; i <= end; i++) {
+    const m = arr[i];
+    if (!m) continue;
+    const mv = messageVarsOfMessage(m, (i === end && sw != null && isFinite(sw)) ? sw : null);
+    if (mv) Object.assign(out, mv);
+  }
+  return out;
 }
 
 /* 这张卡的变量是否按「消息楼层 + swipe」存放（酒馆助手 message 变量 = chat[i].variables[swipe_id]） */
@@ -179,20 +218,6 @@ function chatUsesMessageVars(chat) {
     }
   } catch (e) {}
   return false;
-}
-
-function stripMvuMirror(obj) {
-  const out = Object.assign({}, obj && typeof obj === 'object' ? obj : {});
-  MVU_MIRROR_KEYS.forEach((k) => { delete out[k]; });
-  return out;
-}
-
-function overlayMvuKeys(base, latest) {
-  const out = Object.assign({}, base && typeof base === 'object' ? base : {});
-  MVU_MIRROR_KEYS.forEach((k) => {
-    if (latest && latest[k] !== undefined) out[k] = latest[k];
-  });
-  return out;
 }
 
 function getCharMessagesSnapshot(currentId, latest) {
@@ -245,10 +270,8 @@ function buildSnapshot() {
 
   let latest = {};
   if (curMsg) {
-    let mv = null;
-    if (Array.isArray(curMsg.variables)) mv = curMsg.variables[swipeId];
-    else if (curMsg.variables && typeof curMsg.variables === 'object') mv = curMsg.variables;
-    if (mv && typeof mv === 'object' && hasVars(mv)) latest = mv;
+    const mv = messageVarsOfMessage(curMsg, swipeId);
+    if (mv && hasVars(mv)) latest = mv;
   }
   if (!hasVars(latest)) {
     try {
@@ -289,15 +312,9 @@ function buildSnapshot() {
   if (!chatVars) {
     try { chatVars = getVariables({ type: 'chat' }) || {}; } catch (e) { chatVars = {}; }
   }
-  if (usesMsgVars) chatVars = overlayMvuKeys(stripMvuMirror(chatVars), latest);
 
-  let all;
-  if (usesMsgVars) {
-    all = Object.assign({}, globals.global, globals.character, globals.script, stripMvuMirror(chatVars), latest);
-  } else {
-    all = Object.assign({}, globals.global, globals.character, globals.script, chatVars);
-    if (hasVars(latest)) Object.assign(all, latest);
-  }
+  // 合并变量与酒馆助手消息 iframe 的 getAllVariables() 对齐：global → character → chat → 各楼消息变量（不再剥离聊天变量）
+  const all = composeAllVariables(globals, chatVars, chatArr, id, swipeId);
 
   const messages = getCharMessagesSnapshot(id, latest);
   let raw = '';
@@ -347,14 +364,10 @@ function makeFloorSnapshot(base, floorId) {
     const m = chatArr[floorId];
     if (!m || m.is_user || m.is_system) return null;
     const sid = Number(m.swipe_id || 0);
-    let vars = {};
-    if (Array.isArray(m.variables)) vars = m.variables[sid] || {};
-    else if (m.variables && typeof m.variables === 'object') vars = m.variables;
+    const vars = messageVarsOfMessage(m, sid) || {};
     const raw = String(m.mes != null ? m.mes : '');
     const swipes = Array.isArray(m.swipes) && m.swipes.length ? m.swipes.map((x) => String(x == null ? '' : x)) : [raw];
-    let all;
-    if (base.usesMsgVars) all = Object.assign(stripMvuMirror(base.all), vars);
-    else all = Object.assign({}, base.all, vars);
+    const all = composeAllVariables(base.globals, base.chat, chatArr, floorId, sid);
     const messages = base.messages.map((x) => {
       if (x.message_id !== floorId) return x;
       const nm = Object.assign({}, x);
@@ -376,16 +389,9 @@ function makeSwipeSnapshot(base, k) {
     const ctx = getCtx();
     const chatArr = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
     const cur = chatArr[base.currentId];
-    let varsK = {};
-    if (cur) {
-      if (Array.isArray(cur.variables)) varsK = cur.variables[k] || {};
-      else if (cur.variables && typeof cur.variables === 'object') varsK = cur.variables;
-    }
-    const latest = varsK && typeof varsK === 'object' ? varsK : {};
+    const latest = (cur && messageVarsOfMessage(cur, k)) || {};
     const rawK = String(base.swipes[k] == null ? '' : base.swipes[k]);
-    let all;
-    if (base.usesMsgVars) all = Object.assign(stripMvuMirror(base.all), latest);
-    else all = Object.assign({}, base.all, latest);
+    const all = composeAllVariables(base.globals, base.chat, chatArr, base.currentId, k);
     const messages = base.messages.map((m) => {
       if (m.message_id !== base.currentId) return m;
       const nm = Object.assign({}, m);
@@ -413,9 +419,53 @@ function hostGlobal(name) {
   hostApiCache[name] = fn;
   return fn;
 }
+/* 直接读宿主真实 getVariables（只读，不触发任何写接口的刷新逻辑）；不可用时返回 null */
+function hostGetVariablesRaw(opt) {
+  try {
+    let fn = hostGlobal('getVariables');
+    if (typeof fn !== 'function') {
+      try { if (hostWin && typeof hostWin.getVariables === 'function') fn = hostWin.getVariables; } catch (e) {}
+    }
+    if (typeof fn !== 'function') return null;
+    const r = fn(opt);
+    return r && typeof r === 'object' ? r : null;
+  } catch (e) { return null; }
+}
+
+/* 供面板 iframe 的 getAllVariables() 调用：每次实时按酒馆助手消息 iframe 的语义合并
+   （global → character → chat → 第 0..floorId 楼消息变量，最后一楼取 swipeId 对应的那条），
+   不依赖快照是否重建过，避免状态栏读到过时的合并变量；宿主 API 完全不可用时返回 null 让调用方回退快照 */
+function computeAllVariablesLive(floorId, swipeId) {
+  let fid = Number(floorId);
+  if (!isFinite(fid) || fid < 0) {
+    fid = dockState.displayedFloorId != null ? Number(dockState.displayedFloorId) : Number((dockState.liveState && dockState.liveState.currentId) || 0);
+  }
+  const ctx = getCtx();
+  const chatArr = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
+  const out = {};
+  let got = false;
+  const g = hostGetVariablesRaw({ type: 'global' });
+  if (g) { got = true; Object.assign(out, g); }
+  const ch = hostGetVariablesRaw({ type: 'character' });
+  if (ch) { got = true; Object.assign(out, ch); }
+  const cv = hostGetVariablesRaw({ type: 'chat' });
+  if (cv) { got = true; Object.assign(out, cv); }
+  const end = Math.min(chatArr.length - 1, fid);
+  const sw = (swipeId === undefined || swipeId === null || swipeId === '') ? null : Number(swipeId);
+  for (let i = 0; i <= end; i++) {
+    const m = chatArr[i];
+    if (!m) continue;
+    const mv = messageVarsOfMessage(m, (i === end && sw != null && isFinite(sw)) ? sw : null);
+    if (mv) { got = true; Object.assign(out, mv); }
+  }
+  if (!got && !chatArr.length) return null;
+  return out;
+}
+
 function callHostApi(name, args) {
   const a = Array.prototype.slice.call(args || []);
   if (name === '__sdState') return dockState.liveState || {};
+  if (name === '__sdAllVariables') return computeAllVariablesLive(a[0], a[1]);
   if (name === '__sdJquery') { try { return hostWin.jQuery || hostWin.$ || null; } catch (e) { return null; } }
   if (name === '__sdLodash') { try { const lo = hostGlobal('_'); if (lo) return lo; } catch (e) {} try { return hostWin._ || null; } catch (e) { return null; } }
   if (name === '__stContext') {
@@ -500,9 +550,10 @@ if(t==="global")return (S.globals&&S.globals.global)||{};
 if(t==="character")return (S.globals&&S.globals.character)||{};
 if(t==="script")return (S.globals&&S.globals.script)||{};
 return S.all||{};};
-window.getAllVariables=function(){return live().all||{};};
+window.getAllVariables=function(){var S=live();var r=hostCall('__sdAllVariables',[S.currentId,S.swipeId]);if(r.ok&&r.v&&typeof r.v==='object')return r.v;return S.all||{};};
 window.getCurrentMessageId=function(){return live().currentId;};
 window.getLastMessageId=function(){return live().lastId;};
+window.getIframeName=function(){return 'TH-message--'+live().currentId+'--0';};
 window.eventOn=function(t,l){var r=hostCall('eventOn',arguments);if(r.ok){if(r.v&&typeof r.v.stop==='function')evStops.push(r.v);return r.v||{stop:function(){}};}return {stop:function(){}};};
 window.eventOnce=function(t,l){var r=hostCall('eventOnce',arguments);if(r.ok){if(r.v&&typeof r.v.stop==='function')evStops.push(r.v);return r.v||{stop:function(){}};}return {stop:function(){}};};
 window.eventRemoveListener=function(t,l){var r=hostCall('eventRemoveListener',arguments);return r.ok?r.v:undefined;};
@@ -530,19 +581,29 @@ else{out.push({message_id:it.message_id,name:it.name,role:it.role,is_hidden:!!it
 return out;};
 window.setChatMessages=function(list,opt){var r=hostCall('setChatMessages',arguments);if(r.ok)return r.v;return call("setChatMessages",[list||[],opt||{}]).then(function(){return true;});};
 window.triggerSlash=function(cmd){var r=hostCall('triggerSlash',arguments);if(r.ok)return r.v;return call("triggerSlash",[String(cmd)]);};
-window.waitGlobalInitialized=function(){return Promise.resolve();};
+window.waitGlobalInitialized=function(g){return new Promise(function(res){try{if(window[g]===undefined&&window.parent&&window.parent[g]!==undefined)window[g]=window.parent[g];}catch(e){}res(window[g]);});};
 window.replaceVariables=function(vars,opt){var r=hostCall('replaceVariables',arguments);if(r.ok)return r.v;return call("replaceVariables",[vars||{},opt||{type:"chat"}]).then(function(){return true;});};
 window.insertOrAssignVariables=function(vars,opt){var r=hostCall('insertOrAssignVariables',arguments);if(r.ok)return r.v;return call("insertOrAssignVariables",[vars||{},opt||{type:"chat"}]).then(function(){return true;});};
 window.updateVariablesWith=function(updater,opt){var hr=hostCall('updateVariablesWith',arguments);if(hr.ok)return hr.v;opt=opt||{type:"chat"};var cur;try{cur=window.getVariables(opt);}catch(e){cur={};}var res;try{res=updater(cur);}catch(e){return Promise.reject(e);}
 if(res&&typeof res.then==="function")return res.then(function(nv){nv=nv||{};return call("replaceVariables",[nv,opt]).then(function(){return nv;});});
 res=res||{};return call("replaceVariables",[res,opt]).then(function(){return res;});};
 window.deleteVariable=function(key,opt){var r=hostCall('deleteVariable',arguments);if(r.ok)return r.v;return call("deleteVariable",[String(key),opt||{type:"chat"}]).then(function(){return true;});};
-window.Mvu={events:{VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",COMMAND_PARSED:"mag_command_parsed",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",BEFORE_MESSAGE_UPDATE:"mag_before_message_update"},
+window.Mvu=(function(){
+var stub={events:{VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",COMMAND_PARSED:"mag_command_parsed",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",BEFORE_MESSAGE_UPDATE:"mag_before_message_update"},
 getMvuData:function(opt){var S=live();return window.getVariables(opt||{type:"message",message_id:S.currentId});},
-getCurrentMvuData:function(){return live().latest||{};},
-parseMessage:function(text,old){var S=live();return call("parseMessage",[String(text),old||window.Mvu.getMvuData({type:"message",message_id:S.currentId})]);},
+getCurrentMvuData:function(){var S=live();return window.getVariables({type:"message",message_id:S.currentId});},
+parseMessage:function(text,old){var S=live();return call("parseMessage",[String(text),old||window.getVariables({type:"message",message_id:S.currentId})]);},
 replaceMvuData:function(data,opt){var S=live();return call("replaceMvuData",[data||{},opt||{type:"message",message_id:S.currentId}]).then(function(){return true;});},
 replaceCurrentMvuData:function(data){var S=live();return window.Mvu.replaceMvuData(data,{type:"message",message_id:S.currentId});}};
+// 宿主页面上挂着 MVU 脚本暴露的真实 Mvu 接口时优先使用（与聊天正文里的状态栏完全一致），读不到再退回内置实现
+var PM=null;try{PM=(window.parent&&window.parent.Mvu)||null;}catch(e){}
+if(PM&&typeof PM==='object'){
+var out={};for(var k in stub){try{out[k]=stub[k];}catch(e){}}
+try{for(var k2 in PM){if(typeof PM[k2]==='function')out[k2]=PM[k2];else if(out[k2]===undefined)out[k2]=PM[k2];}}catch(e){}
+try{if(PM.events&&typeof PM.events==='object')out.events=PM.events;}catch(e){}
+out.getCurrentMvuData=stub.getCurrentMvuData;out.replaceCurrentMvuData=stub.replaceCurrentMvuData;
+return out;}
+return stub;})();
 window.toastr={info:function(m,t){call("toast",["info",String(m||"")]).catch(function(){});},success:function(m,t){call("toast",["success",String(m||"")]).catch(function(){});},warning:function(m,t){call("toast",["warning",String(m||"")]).catch(function(){});},error:function(m,t){call("toast",["error",String(m||"")]).catch(function(){});}};
 function autoExpand(){try{
 function hiddenOf(el){try{return !el||el.hidden===true||(el.getClientRects&&el.getClientRects().length===0);}catch(e){return false;}}
@@ -579,6 +640,8 @@ el.style.setProperty('height','auto','important');el.style.setProperty('max-heig
 }
 }catch(e){}}
 if(FLAGS.unlockHeight){try{var runUnlock=function(){try{window.requestAnimationFrame(unlockHeights);}catch(e){unlockHeights();}};if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',runUnlock,{once:true});}else{runUnlock();}setTimeout(unlockHeights,300);}catch(e){}}
+// 酒馆助手消息 iframe 里还提供 TavernHelper 全局对象（window.TavernHelper.getVariables(...) 等写法），这里同样暴露
+try{if(!window.TavernHelper)window.TavernHelper=window;}catch(e){}
 window.SillyTavern={getContext:function(){var r=hostCall('__stContext',[]);if(r.ok&&r.v)return r.v;var S=live();return {name1:S.charName||"",name2:S.userName||"",chat:msgs().map(function(m){return {name:m.name,is_user:m.role==="user",is_system:m.role==="system",mes:m.message};})};}};
 })();`;
   return '<script>' + shim + '<\/script>';

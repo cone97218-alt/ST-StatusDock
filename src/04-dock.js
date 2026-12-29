@@ -765,6 +765,8 @@ function refreshDockManual() {
   try {
     dockState.forceRebuild = true;
     dockState.varSig = '';
+    // 清掉来源渲染缓存，保证重新按当前正文展开模板
+    try { selectedCandidates().forEach((c) => { if (c) { c.__sdLast = null; } }); } catch (e) {}
     scheduleDockRefresh(0);
   } catch (e) {}
 }
@@ -1241,6 +1243,10 @@ function initDock() {
   hookTavernEvent('MESSAGE_UPDATED', refreshFast);
   hookTavernEvent('MESSAGE_SWIPED', refreshFast);
   hookTavernEvent('MESSAGE_DELETED', refreshFast);
+  // MVU 等变量引擎写完变量后会 setChatMessages(refresh:'affected') 重渲染楼层（正文里的状态栏就是靠这个刷新的），
+  // 这里跟它同步刷新，不再只依赖 700ms 轮询
+  hookTavernEvent('CHARACTER_MESSAGE_RENDERED', refreshSoft);
+  hookTavernEvent('USER_MESSAGE_RENDERED', refreshSoft);
   hookTavernEvent('mag_variable_update_ended', refreshSoft);
   // 生成彻底结束（此时卡片自带的变量引擎通常已写完变量）再补一次刷新，避免比引擎的异步同步早一步
   hookTavernEvent('generation_ended', refreshSoft);
