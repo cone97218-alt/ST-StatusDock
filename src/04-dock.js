@@ -564,7 +564,7 @@ function renderDock() {
   // 必须按快照签名判断是否重建 iframe，否则会一直显示上一次（甚至其他 swipe）的状态
   let snapSig = '';
   try {
-    snapSig = hashKey(JSON.stringify([snapshot.currentId, snapshot.latest, snapshot.all, snapshot.chat, snapshot.raw, snapshot.messages, snapshot.charName, snapshot.userName]));
+    snapSig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.latest, snapshot.all, snapshot.chat, snapshot.raw, snapshot.messages, snapshot.charName, snapshot.userName]));
   } catch (e) { snapSig = ''; }
   selected.forEach((cand) => {
     let html = '';
@@ -744,6 +744,7 @@ function initDock() {
   const refresh = () => scheduleDockRefresh(450);
   hookTavernEvent('MESSAGE_RECEIVED', refresh);
   hookTavernEvent('MESSAGE_EDITED', refresh);
+  hookTavernEvent('MESSAGE_UPDATED', refresh);
   hookTavernEvent('MESSAGE_SWIPED', refresh);
   hookTavernEvent('MESSAGE_DELETED', refresh);
   hookTavernEvent('mag_variable_update_ended', refresh);

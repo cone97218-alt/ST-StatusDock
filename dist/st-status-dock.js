@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.9.0 | 通用状态栏侧边栏 | built 2026-12-26T20:46:59.145Z */
+/*! ST-StatusDock v0.9.1 | 通用状态栏侧边栏 | built 2026-12-29T16:00:40.724Z */
 (function () {
 'use strict';
-const VERSION = "0.9.0";
+const VERSION = "0.9.1";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -148,7 +148,53 @@ function writeModifiedCards(obj) {
   } catch (e) {}
 }
 
-function getCharMessagesSnapshot() {
+/* 消息楼层变量里由 MVU 等变量框架维护的键：它们必须来自「当前楼层 + 当前 swipe」的消息变量，
+   聊天变量里可能残留着别的 swipe（上一次被解析/更新的那条）镜像过来的旧值，不能拿来用 */
+const MVU_MIRROR_KEYS = ['stat_data', 'display_data', 'delta_data', 'schema', 'initialized_lorebooks'];
+const SNAP_VAR_FLOORS = 8;
+
+function hasVars(o) {
+  if (!o || typeof o !== 'object') return false;
+  const keys = Object.keys(o);
+  for (let i = 0; i < keys.length; i++) {
+    if (o[keys[i]] !== undefined) return true;
+  }
+  return false;
+}
+
+/* 这张卡的变量是否按「消息楼层 + swipe」存放（酒馆助手 message 变量 = chat[i].variables[swipe_id]） */
+function chatUsesMessageVars(chat) {
+  try {
+    for (let i = chat.length - 1; i >= 0; i--) {
+      const v = chat[i] && chat[i].variables;
+      if (!v || typeof v !== 'object') continue;
+      if (Array.isArray(v)) {
+        for (let k = 0; k < v.length; k++) {
+          if (hasVars(v[k])) return true;
+        }
+      } else if (hasVars(v)) {
+        return true;
+      }
+    }
+  } catch (e) {}
+  return false;
+}
+
+function stripMvuMirror(obj) {
+  const out = Object.assign({}, obj && typeof obj === 'object' ? obj : {});
+  MVU_MIRROR_KEYS.forEach((k) => { delete out[k]; });
+  return out;
+}
+
+function overlayMvuKeys(base, latest) {
+  const out = Object.assign({}, base && typeof base === 'object' ? base : {});
+  MVU_MIRROR_KEYS.forEach((k) => {
+    if (latest && latest[k] !== undefined) out[k] = latest[k];
+  });
+  return out;
+}
+
+function getCharMessagesSnapshot(currentId) {
   const out = [];
   let base = 0;
   try {
@@ -158,62 +204,132 @@ function getCharMessagesSnapshot() {
     base = start;
     for (let i = start; i < chat.length; i++) {
       const m = chat[i] || {};
-      out.push({
+      const sid = Number(m.swipe_id || 0);
+      const item = {
         message_id: i,
         role: m.is_user ? 'user' : (m.is_system ? 'system' : 'assistant'),
         name: String(m.name || ''),
+        is_hidden: !!m.is_system,
+        // m.mes 是酒馆当前显示的这条 swipe 的正文（切 swipe 时酒馆会同步写回 mes）
         message: String(m.mes != null ? m.mes : (m.message != null ? m.message : '')),
-        swipe_id: Number(m.swipe_id || 0),
-      });
+        swipe_id: sid,
+      };
+      if (i === currentId) {
+        // 当前楼层：带上全部 swipe 的正文与每个 swipe 各自的变量（getChatMessages(..., {include_swipes:true}) 要用）
+        const sw = Array.isArray(m.swipes) && m.swipes.length ? m.swipes.map((s) => String(s == null ? '' : s)) : [item.message];
+        let sd;
+        if (Array.isArray(m.variables)) sd = m.variables.map((v) => (v && typeof v === 'object' ? v : {}));
+        else if (m.variables && typeof m.variables === 'object') sd = [m.variables];
+        else sd = [];
+        for (let k = 0; k < sw.length; k++) if (!sd[k]) sd[k] = {};
+        item.swipes = sw;
+        item.swipes_data = sd;
+        item.data = sd[sid] || {};
+      } else if (i >= chat.length - SNAP_VAR_FLOORS) {
+        try { item.data = getVariables({ type: 'message', message_id: i }) || {}; } catch (e) { item.data = {}; }
+      } else {
+        item.data = {};
+      }
+      out.push(item);
     }
   } catch (e) {}
   return { messages: out, base: base };
 }
 
 function buildSnapshot() {
+  const ctx = getCtx();
+  const chatArr = ctx && Array.isArray(ctx.chat) ? ctx.chat : [];
   const id = lastAiMessageId();
   const addr = { type: 'message', message_id: id };
-  let latest = null;
+  const curMsg = id >= 0 && chatArr[id] ? chatArr[id] : null;
+  const swipeId = Number((curMsg && curMsg.swipe_id) || 0);
+  const usesMsgVars = chatUsesMessageVars(chatArr);
+
+  /* 只认「当前楼层当前 swipe」的消息变量：酒馆助手的消息变量就是 variables[swipe_id]，切 swipe 后天然是这一条的；
+     只有卡根本不用消息楼层变量（旧式卡把变量放在聊天/全局变量里）时，才允许退回全局合并变量，
+     否则当前 swipe 还没有变量时会把别的 swipe 残留的 stat_data 当成当前状态显示出来 */
+  let latest = {};
   try {
-    if (typeof Mvu !== 'undefined' && Mvu && typeof Mvu.getMvuData === 'function') latest = Mvu.getMvuData(addr);
+    if (typeof Mvu !== 'undefined' && Mvu && typeof Mvu.getMvuData === 'function') {
+      const mv = Mvu.getMvuData(addr);
+      if (hasVars(mv)) latest = mv;
+    }
   } catch (e) {}
-  if (!latest || !latest.stat_data) {
+  if (!hasVars(latest)) {
     try {
-      latest = getVariables(addr);
+      const v = getVariables(addr);
+      if (hasVars(v)) latest = v;
     } catch (e) {}
   }
-  if (!latest || !latest.stat_data) {
+  if (!hasVars(latest) && !usesMsgVars) {
     try {
-      latest = getAllVariables();
+      const g = getAllVariables();
+      if (hasVars(g)) latest = g;
     } catch (e) {}
   }
+
   let all = null;
-  try {
-    all = getAllVariables();
-  } catch (e) {}
-  if (!all || !all.stat_data) all = latest || {};
-  let chat = null;
-  try {
-    chat = getVariables({ type: 'chat' });
-  } catch (e) {}
-  const ms = getCharMessagesSnapshot();
+  try { all = getAllVariables(); } catch (e) {}
+  all = all && typeof all === 'object' ? all : {};
+  if (usesMsgVars) {
+    // 对齐酒馆助手消息 iframe 里 getAllVariables() 的合并顺序：消息变量最后合并、覆盖聊天变量里的同名键
+    all = Object.assign(stripMvuMirror(all), latest);
+  } else if (hasVars(latest)) {
+    all = Object.assign({}, all, latest);
+  }
+
+  let chatVars = null;
+  try { chatVars = getVariables({ type: 'chat' }); } catch (e) {}
+  chatVars = chatVars && typeof chatVars === 'object' ? chatVars : {};
+  // 聊天变量里 MVU 镜像的 stat_data 等是「上一次被更新的 swipe」留下的，统一换成当前 swipe 的值
+  if (usesMsgVars) chatVars = overlayMvuKeys(stripMvuMirror(chatVars), latest);
+
+  const globals = { global: {}, character: {}, script: {} };
+  try { globals.global = getVariables({ type: 'global' }) || {}; } catch (e) {}
+  try { globals.character = getVariables({ type: 'character' }) || {}; } catch (e) {}
+  try { globals.script = getVariables({ type: 'script' }) || {}; } catch (e) {}
+
+  const ms = getCharMessagesSnapshot(id);
   let raw = '';
-  try {
-    const hit = ms.messages.find((m) => m.message_id === id);
-    if (hit) raw = hit.message;
-  } catch (e) {}
+  let cur = null;
+  try { cur = ms.messages.find((m) => m.message_id === id) || null; } catch (e) {}
+  if (cur) {
+    raw = cur.message;
+    cur.data = latest;
+    if (Array.isArray(cur.swipes_data)) cur.swipes_data[swipeId] = latest;
+  }
   if (!raw) {
     try {
       const got = getChatMessages(id) || [];
       if (got[0]) raw = String(got[0].message || '');
     } catch (e) {}
   }
+  let swipes = [];
+  try {
+    if (curMsg && Array.isArray(curMsg.swipes) && curMsg.swipes.length) {
+      swipes = curMsg.swipes.map((s) => String(s == null ? '' : s));
+    }
+  } catch (e) { swipes = []; }
+  if (!swipes.length && raw) swipes = [raw];
+
+  const lastId = chatArr.length ? chatArr.length - 1 : id;
+  let latestId = id;
+  for (let i = chatArr.length - 1; i >= 0; i--) {
+    if (chatArr[i] && !chatArr[i].is_system) { latestId = i; break; }
+  }
+
   return {
     currentId: id,
-    lastId: id,
+    lastId: lastId,
+    latestId: latestId,
+    chatLen: chatArr.length,
+    swipeId: swipeId,
+    swipes: swipes,
+    usesMsgVars: usesMsgVars,
     latest: latest || {},
     all: all || {},
-    chat: chat || {},
+    chat: chatVars || {},
+    globals: globals,
     messages: ms.messages,
     raw: raw,
     charName: (() => { try { const c = getCtx(); return String((c && c.name1) || ''); } catch (e) { return ''; } })(),
@@ -224,25 +340,61 @@ function buildSnapshot() {
 /* ---- iframe 内桥接 shim ---- */
 function buildBridgeShim(snapshot) {
   const S = JSON.stringify(snapshot).replace(/</g, '\\u003c');
-  return '<script>(function(){' +
-    'var S=' + S + ';' +
-    'var pending={},seq=0;' +
-    'window.addEventListener("message",function(ev){var d=ev.data;if(!d||d.__stStatusDock!=="result")return;var p=pending[d.id];if(!p)return;delete pending[d.id];if(d.ok)p.resolve(d.result);else p.reject(new Error(d.error||"call failed"));});' +
-    'function call(method,args){return new Promise(function(resolve,reject){var id="c"+(++seq);pending[id]={resolve:resolve,reject:reject};try{window.parent.postMessage({__stStatusDock:"call",id:id,method:method,args:args},"*");}catch(e){delete pending[id];reject(e);}});}' +
-    'window.__stStatusDockSetSnapshot=function(n){S=n||{};};' +
-    'window.getVariables=function(opt){opt=opt||{};if(opt.type==="chat")return S.chat||{};if(opt.type==="message"){var id=opt.message_id;if(id===undefined||id===null||id===-1||id===S.currentId||id===S.lastId)return S.latest||{};var arr=S.messages||[];for(var i=0;i<arr.length;i++){if(arr[i].message_id===id)return S.latest||{};}return S.latest||{};}return S.all||{};};' +
-    'window.getAllVariables=function(){return S.all||{};};' +
-    'window.getCurrentMessageId=function(){return S.currentId;};' +
-    'window.getLastMessageId=function(){return S.lastId;};' +
-    'window.getChatMessages=function(arg,opt){var arr=(S.messages||[]).slice();if(arg===undefined||arg===null||arg===""||arg===-1||arg==="latest")return arr.slice(-1);if(typeof arg==="number"){var hit=arr.filter(function(m){return m.message_id===arg;});return hit.length?hit:[arr[arr.length-1]].filter(Boolean);}var str=String(arg).replace(/\\{\\{lastMessageId\\}\\}/gi,String(S.lastId));var m=str.match(/^(-?\\d+)\\s*-\\s*(-?\\d+)$/);if(m){var a=Number(m[1]),b=Number(m[2]);if(a<0)a=Math.max(0,(S.lastId+1)+a);if(b<0)b=(S.lastId+1)+b;return arr.filter(function(x){return x.message_id>=a&&x.message_id<=b;});}return arr;};' +
-    'window.setChatMessages=function(list,opt){return call("setChatMessages",[list||[],opt||{}]).then(function(){return true;});};' +
-    'window.triggerSlash=function(cmd){return call("triggerSlash",[String(cmd)]);};' +
-    'window.waitGlobalInitialized=function(){return Promise.resolve();};' +
-    'window.eventOn=function(){};window.eventRemoveListener=function(){};window.eventOnce=function(){};' +
-    'window.Mvu={events:{},getMvuData:function(opt){return window.getVariables(opt);},getCurrentMvuData:function(){return S.latest||{};},replaceMvuData:function(opt,data){return call("replaceMvuData",[opt||{},data||{}]).then(function(){return true;});},replaceCurrentMvuData:function(data){return window.Mvu.replaceMvuData({type:"message",message_id:S.currentId},data);}};' +
-    'window.toastr={info:function(m,t){call("toast",["info",String(m||"")]).catch(function(){});},success:function(m,t){call("toast",["success",String(m||"")]).catch(function(){});},warning:function(m,t){call("toast",["warning",String(m||"")]).catch(function(){});},error:function(m,t){call("toast",["error",String(m||"")]).catch(function(){});}};' +
-    'window.SillyTavern={getContext:function(){return {name1:S.charName||"",name2:S.userName||"",chat:(S.messages||[]).map(function(m){return {name:m.name,is_user:m.role==="user",is_system:m.role==="system",mes:m.message};})};}};' +
-    '})();<\/script>';
+  const shim = `(function(){
+var S=${S};
+var pending={},seq=0;
+window.addEventListener("message",function(ev){var d=ev.data;if(!d||d.__stStatusDock!=="result")return;var p=pending[d.id];if(!p)return;delete pending[d.id];if(d.ok)p.resolve(d.result);else p.reject(new Error(d.error||"call failed"));});
+function call(method,args){return new Promise(function(resolve,reject){var id="c"+(++seq);pending[id]={resolve:resolve,reject:reject};try{window.parent.postMessage({__stStatusDock:"call",id:id,method:method,args:args},"*");}catch(e){delete pending[id];reject(e);}});}
+window.__stStatusDockSetSnapshot=function(n){S=n||{};};
+function msgs(){return Array.isArray(S.messages)?S.messages:[];}
+function chatLen(){return Number(S.chatLen||0)||msgs().length;}
+function byId(id){var a=msgs();for(var i=0;i<a.length;i++){if(a[i].message_id===id)return a[i];}return null;}
+function normId(v){if(v===undefined||v===null||v===""||v==="latest")return S.latestId;var n=Number(v);if(!isFinite(n))return S.latestId;if(n<0)n=chatLen()+n;return n;}
+function msgVars(id){if(id===S.currentId)return S.latest||{};var m=byId(id);return (m&&m.data)||{};}
+window.getVariables=function(opt){opt=opt||{};var t=opt.type||"chat";
+if(t==="message")return msgVars(normId(opt.message_id));
+if(t==="chat")return S.chat||{};
+if(t==="global")return (S.globals&&S.globals.global)||{};
+if(t==="character")return (S.globals&&S.globals.character)||{};
+if(t==="script")return (S.globals&&S.globals.script)||{};
+return S.all||{};};
+window.getAllVariables=function(){return S.all||{};};
+window.getCurrentMessageId=function(){return S.currentId;};
+window.getLastMessageId=function(){return S.lastId;};
+window.getChatMessages=function(arg,opt){opt=opt||{};
+var a=msgs(),total=chatLen();
+var role=opt.role||"all",hide=opt.hide_state||"all",inc=!!opt.include_swipes;
+var raw=(arg===undefined||arg===null)?"":String(arg).replace(/\\{\\{lastMessageId\\}\\}/gi,String(S.lastId)).replace(/\\{\\{currentMessageId\\}\\}/gi,String(S.currentId)).trim();
+var start,end,m;
+if(raw===""||raw==="latest"){start=end=S.latestId;}
+else if(/^-?\\d+$/.test(raw)){var n=Number(raw);if(n<0)n=total+n;start=end=n;}
+else if((m=raw.match(/^(-?\\d+)\\s*-\\s*(-?\\d+)$/))){var x=Number(m[1]),y=Number(m[2]);if(x<0)x=total+x;if(y<0)y=total+y;if(x>y){var t=x;x=y;y=t;}start=x;end=y;}
+else{start=end=S.latestId;}
+var out=[];
+for(var i=0;i<a.length;i++){var it=a[i];
+if(it.message_id<start||it.message_id>end)continue;
+if(role!=="all"&&it.role!==role)continue;
+if(hide!=="all"&&((hide==="hidden")!==!!it.is_hidden))continue;
+var data=(it.message_id===S.currentId)?(S.latest||{}):(it.data||{});
+var sw=Array.isArray(it.swipes)?it.swipes:[it.message];
+var sd=Array.isArray(it.swipes_data)?it.swipes_data:[data];
+if(inc){out.push({message_id:it.message_id,name:it.name,role:it.role,is_hidden:!!it.is_hidden,swipe_id:it.swipe_id||0,swipes:sw,swipes_data:sd,swipes_info:sw.map(function(){return {};})});}
+else{out.push({message_id:it.message_id,name:it.name,role:it.role,is_hidden:!!it.is_hidden,message:it.message,data:data,extra:{},swipe_id:it.swipe_id||0,swipes:sw,swipes_data:sd});}
+}
+return out;};
+window.setChatMessages=function(list,opt){return call("setChatMessages",[list||[],opt||{}]).then(function(){return true;});};
+window.triggerSlash=function(cmd){return call("triggerSlash",[String(cmd)]);};
+window.waitGlobalInitialized=function(){return Promise.resolve();};
+window.eventOn=function(){};window.eventRemoveListener=function(){};window.eventOnce=function(){};
+window.Mvu={events:{},
+getMvuData:function(opt){return window.getVariables(opt||{type:"message",message_id:S.currentId});},
+getCurrentMvuData:function(){return S.latest||{};},
+replaceMvuData:function(data,opt){return call("replaceMvuData",[data||{},opt||{type:"message",message_id:S.currentId}]).then(function(){return true;});},
+replaceCurrentMvuData:function(data){return window.Mvu.replaceMvuData(data,{type:"message",message_id:S.currentId});}};
+window.toastr={info:function(m,t){call("toast",["info",String(m||"")]).catch(function(){});},success:function(m,t){call("toast",["success",String(m||"")]).catch(function(){});},warning:function(m,t){call("toast",["warning",String(m||"")]).catch(function(){});},error:function(m,t){call("toast",["error",String(m||"")]).catch(function(){});}};
+window.SillyTavern={getContext:function(){return {name1:S.charName||"",name2:S.userName||"",chat:msgs().map(function(m){return {name:m.name,is_user:m.role==="user",is_system:m.role==="system",mes:m.message};})};}};
+})();`;
+  return '<script>' + shim + '<\/script>';
 }
 
 let callBridgeInstalled = false;
@@ -782,8 +934,22 @@ function renderSourceHtml(cand, snapshot) {
     } catch (e) {}
   }
   if (!out) {
-    // 本楼没匹配到占位符：若模板不依赖捕获组，直接按原模板渲染（纯变量驱动的状态栏）
-    if (!/\$[1-9]/.test(cand.replace)) out = cand.replace;
+    // 本楼当前 swipe 没匹配到占位符：如果同一楼其他 swipe 能匹配上，说明状态栏本身就是随 swipe 出现的，
+    // 当前 swipe 就是没有状态栏，不能再拿模板硬凑（否则会把别的 swipe 的状态栏显示出来）
+    let otherSwipeHas = false;
+    if (re) {
+      try {
+        const swipes = Array.isArray(snapshot.swipes) ? snapshot.swipes : [];
+        const cur = Number(snapshot.swipeId || 0);
+        const tre = new RegExp(re.source, re.flags.replace(/g/g, ''));
+        for (let i = 0; i < swipes.length; i++) {
+          if (i === cur) continue;
+          if (tre.test(String(swipes[i] || ''))) { otherSwipeHas = true; break; }
+        }
+      } catch (e) {}
+    }
+    // 没有任何 swipe 命中占位符、且模板不依赖捕获组：按原模板渲染（纯变量驱动的状态栏）
+    if (!otherSwipeHas && !/\$[1-9]/.test(cand.replace)) out = cand.replace;
   }
   if (!out) return '';
   out = unwrapStatusHtml(out);
@@ -2297,7 +2463,7 @@ function renderDock() {
   // 必须按快照签名判断是否重建 iframe，否则会一直显示上一次（甚至其他 swipe）的状态
   let snapSig = '';
   try {
-    snapSig = hashKey(JSON.stringify([snapshot.currentId, snapshot.latest, snapshot.all, snapshot.chat, snapshot.raw, snapshot.messages, snapshot.charName, snapshot.userName]));
+    snapSig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.latest, snapshot.all, snapshot.chat, snapshot.raw, snapshot.messages, snapshot.charName, snapshot.userName]));
   } catch (e) { snapSig = ''; }
   selected.forEach((cand) => {
     let html = '';
@@ -2477,6 +2643,7 @@ function initDock() {
   const refresh = () => scheduleDockRefresh(450);
   hookTavernEvent('MESSAGE_RECEIVED', refresh);
   hookTavernEvent('MESSAGE_EDITED', refresh);
+  hookTavernEvent('MESSAGE_UPDATED', refresh);
   hookTavernEvent('MESSAGE_SWIPED', refresh);
   hookTavernEvent('MESSAGE_DELETED', refresh);
   hookTavernEvent('mag_variable_update_ended', refresh);

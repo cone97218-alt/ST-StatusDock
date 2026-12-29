@@ -334,8 +334,22 @@ function renderSourceHtml(cand, snapshot) {
     } catch (e) {}
   }
   if (!out) {
-    // 本楼没匹配到占位符：若模板不依赖捕获组，直接按原模板渲染（纯变量驱动的状态栏）
-    if (!/\$[1-9]/.test(cand.replace)) out = cand.replace;
+    // 本楼当前 swipe 没匹配到占位符：如果同一楼其他 swipe 能匹配上，说明状态栏本身就是随 swipe 出现的，
+    // 当前 swipe 就是没有状态栏，不能再拿模板硬凑（否则会把别的 swipe 的状态栏显示出来）
+    let otherSwipeHas = false;
+    if (re) {
+      try {
+        const swipes = Array.isArray(snapshot.swipes) ? snapshot.swipes : [];
+        const cur = Number(snapshot.swipeId || 0);
+        const tre = new RegExp(re.source, re.flags.replace(/g/g, ''));
+        for (let i = 0; i < swipes.length; i++) {
+          if (i === cur) continue;
+          if (tre.test(String(swipes[i] || ''))) { otherSwipeHas = true; break; }
+        }
+      } catch (e) {}
+    }
+    // 没有任何 swipe 命中占位符、且模板不依赖捕获组：按原模板渲染（纯变量驱动的状态栏）
+    if (!otherSwipeHas && !/\$[1-9]/.test(cand.replace)) out = cand.replace;
   }
   if (!out) return '';
   out = unwrapStatusHtml(out);
