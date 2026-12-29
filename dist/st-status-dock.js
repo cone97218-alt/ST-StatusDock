@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.23 | 通用状态栏侧边栏 | built 2026-12-29T19:29:41.088Z */
+/*! ST-StatusDock v0.10.24 | 通用状态栏侧边栏 | built 2026-12-29T19:57:09.834Z */
 (function () {
 'use strict';
-const VERSION = "0.10.23";
+const VERSION = "0.10.24";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -2292,14 +2292,14 @@ const DOCK_CSS = `
 #st-status-dock-pane.st-sd-float.show { opacity: 1; visibility: visible; pointer-events: auto; transform: translate(-50%, -50%) scale(1); }
 #st-status-dock-pane.st-sd-float.st-sd-full { left: 0; top: 0; transform: none; width: 100vw; height: 100vh; height: 100dvh; max-width: none; }
 #st-status-dock-pane.st-sd-dock.st-sd-full { width: 100vw; max-width: none; }
-#st-status-dock-pane .st-sd-close { position: absolute; top: 8px; right: 8px; z-index: 8; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--sd-close-fg, var(--sd-fg, #f4ebd6)); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; box-shadow: none; opacity: .72; transition: transform .16s ease, opacity .16s ease; -webkit-tap-highlight-color: transparent; }
+#st-status-dock-pane .st-sd-close { position: absolute; top: 8px; right: 8px; z-index: 12; width: 34px; height: 34px; padding: 0; border: 0; border-radius: 50%; background: transparent; color: var(--sd-close-fg, var(--sd-fg, #f4ebd6)); cursor: pointer; display: inline-flex; align-items: center; justify-content: center; box-shadow: none; opacity: .72; transition: transform .16s ease, opacity .16s ease; -webkit-tap-highlight-color: transparent; }
 #st-status-dock-pane .st-sd-close svg { width: 19px; height: 19px; display: block; transition: transform .18s ease; filter: drop-shadow(0 1px 2px rgba(0,0,0,.4)); }
 #st-status-dock-pane.st-sd-right .st-sd-close { right: auto; left: 8px; }
 #st-status-dock-pane.st-sd-right .st-sd-close svg { transform: scaleX(-1); }
 #st-status-dock-pane .st-sd-close:hover { opacity: 1; transform: scale(1.08); }
 #st-status-dock-pane .st-sd-close:active { transform: scale(.92); }
-#st-status-dock-pane .st-sd-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 12px 46px 6px 14px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -ms-overflow-style: none; box-sizing: border-box; }
-#st-status-dock-pane.st-sd-right .st-sd-tabs { padding: 12px 14px 6px 46px; }
+#st-status-dock-pane .st-sd-tabs { flex: 0 0 auto; display: flex; align-items: center; gap: 6px; padding: 12px 8px 6px 14px; margin-right: 44px; overflow-x: auto; overflow-y: hidden; scrollbar-width: none; -ms-overflow-style: none; box-sizing: border-box; }
+#st-status-dock-pane.st-sd-right .st-sd-tabs { padding: 12px 14px 6px 8px; margin-right: 0; margin-left: 44px; }
 #st-status-dock-pane .st-sd-tabs::-webkit-scrollbar { display: none; }
 #st-status-dock-pane .st-sd-tabs.st-sd-tabs-off { display: none; }
 #st-status-dock-pane .st-sd-tab { flex: 0 0 auto; max-width: 190px; display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px 5px 11px; border: 1px solid transparent; border-radius: 999px; background: transparent; color: var(--sd-fg, #ececec); font: 600 12.5px/1.35 "Noto Serif SC","Songti SC",serif; letter-spacing: .3px; white-space: nowrap; cursor: pointer; opacity: .68; transition: opacity .16s ease, background-color .16s ease, border-color .16s ease, color .16s ease, transform .12s ease; -webkit-tap-highlight-color: transparent; }
