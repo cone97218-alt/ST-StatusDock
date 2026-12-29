@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.4 | 通用状态栏侧边栏 | built 2026-12-29T17:42:54.968Z */
+/*! ST-StatusDock v0.10.5 | 通用状态栏侧边栏 | built 2026-12-29T17:45:21.807Z */
 (function () {
 'use strict';
-const VERSION = "0.10.4";
+const VERSION = "0.10.5";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -384,8 +384,9 @@ function bindFrameApi(frame) {
 }
 
 /* ---- iframe 内桥接 shim ---- */
-function buildBridgeShim() {
+function buildBridgeShim(flags) {
   const shim = `(function(){
+var FLAGS=${JSON.stringify(flags || {})};
 var EMPTY={messages:[],latest:{},all:{},chat:{},globals:{global:{},character:{},script:{}},currentId:0,lastId:0,latestId:0,chatLen:0,swipeId:0,swipes:[]};
 function live(){var s=window.__sdState;return (s&&typeof s==='object')?s:EMPTY;}
 var pending={},seq=0;
@@ -454,6 +455,11 @@ parseMessage:function(text,old){var S=live();return call("parseMessage",[String(
 replaceMvuData:function(data,opt){var S=live();return call("replaceMvuData",[data||{},opt||{type:"message",message_id:S.currentId}]).then(function(){return true;});},
 replaceCurrentMvuData:function(data){var S=live();return window.Mvu.replaceMvuData(data,{type:"message",message_id:S.currentId});}};
 window.toastr={info:function(m,t){call("toast",["info",String(m||"")]).catch(function(){});},success:function(m,t){call("toast",["success",String(m||"")]).catch(function(){});},warning:function(m,t){call("toast",["warning",String(m||"")]).catch(function(){});},error:function(m,t){call("toast",["error",String(m||"")]).catch(function(){});}};
+function autoExpand(){try{
+var ds=document.querySelectorAll('details:not([open])');for(var i=0;i<ds.length;i++){ds[i].open=true;}
+var ae=document.querySelectorAll('[aria-expanded="false"]');for(var j=0;j<ae.length;j++){try{ae[j].click();}catch(e){}}
+}catch(e){}}
+if(FLAGS.expandAll){try{if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',autoExpand,{once:true});}else{autoExpand();}setTimeout(autoExpand,260);}catch(e){}}
 window.SillyTavern={getContext:function(){var r=hostCall('__stContext',[]);if(r.ok&&r.v)return r.v;var S=live();return {name1:S.charName||"",name2:S.userName||"",chat:msgs().map(function(m){return {name:m.name,is_user:m.role==="user",is_system:m.role==="system",mes:m.message};})};}};
 })();`;
   return '<script>' + shim + '<\/script>';
@@ -570,6 +576,8 @@ const DEFAULT_SETTINGS = {
   tabIcon: 'panel',     // panel | star | diamond | menu | spark
   theme: 'auto',        // auto | starry | sunflowers | ...
   hideInChat: true,
+  expandAll: false,    // 状态栏里默认折叠的内容自动展开
+  unlockHeight: false, // 解除状态栏固定高度限制，让它自然撑开、由侧边栏滚动
   panelTheme: 'dark',   // dark | light（设置面板自身的日/夜外观）
   folds: { sources: true, display: false, look: false }, // 设置面板各分区展开状态（true = 展开）；默认只展开「状态栏来源」
 };
@@ -602,7 +610,7 @@ const THEME_LIST = [
   { id: 'mucha', name: '穆夏', sub: '新艺术' },
   { id: 'wave', name: '神奈川冲浪', sub: '浮世绘' },
 ];
-const BOOL_KEYS = ['enabled', 'hideInChat'];
+const BOOL_KEYS = ['enabled', 'hideInChat', 'expandAll', 'unlockHeight'];
 const TEXT_KEYS = ['panelWidth', 'tabLabel', 'tabIcon', 'theme', 'panelTheme'];
 const FOLD_KEYS = ['sources', 'display', 'look'];
 let settings = Object.assign({}, DEFAULT_SETTINGS);
@@ -1036,11 +1044,17 @@ function renderSourceHtml(cand, snapshot) {
 
 const sourceDocCache = new Map();
 /* 文档只由 HTML 本身决定（数据走同源直通，不再内嵌快照），同一份模板只拼一次字符串 */
-function buildSourceDoc(html) {
-  let doc = sourceDocCache.get(html);
+function buildSourceDoc(html, flags) {
+  const fl = flags || {};
+  const key = html + '\u0001' + (fl.unlockHeight ? 'h' : '') + (fl.expandAll ? 'e' : '');
+  let doc = sourceDocCache.get(key);
   if (doc) return doc;
-  const shim = buildBridgeShim();
-  const baseCss = '<style>html,body{margin:0!important;padding:0!important;background:transparent!important;}html{overflow-x:hidden!important;}body{padding:0 2px 4px!important;box-sizing:border-box!important;}</style>';
+  const shim = buildBridgeShim({ expandAll: !!fl.expandAll });
+  let baseCss = '<style>html,body{margin:0!important;padding:0!important;background:transparent!important;}html{overflow-x:hidden!important;}body{padding:0 2px 4px!important;box-sizing:border-box!important;}';
+  if (fl.unlockHeight) {
+    baseCss += 'html,body{height:auto!important;min-height:0!important;max-height:none!important;}body{overflow:visible!important;}body > *{height:auto!important;min-height:0!important;max-height:none!important;overflow:visible!important;}';
+  }
+  baseCss += '</style>';
   if (/<html[\s>]/i.test(html)) {
     if (/<head[^>]*>/i.test(html)) doc = html.replace(/<head[^>]*>/i, (m) => m + baseCss + shim);
     else doc = baseCss + shim + html;
@@ -1048,7 +1062,7 @@ function buildSourceDoc(html) {
     doc = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + baseCss + shim + '</head><body>' + html + '</body></html>';
   }
   if (sourceDocCache.size > 8) sourceDocCache.clear();
-  sourceDocCache.set(html, doc);
+  sourceDocCache.set(key, doc);
   return doc;
 }
 
@@ -1708,6 +1722,14 @@ function ensurePanel() {
               '<div class="st-sd-row">' +
                 '<div class="st-sd-info"><div class="st-sd-name sm">隐藏正文里的原状态栏</div><div class="st-sd-desc">关闭后正文里原来的状态栏照常显示（侧边栏仍会渲染）。</div></div>' +
                 '<button type="button" class="st-sd-sw" data-key="hideInChat" role="switch" aria-label="隐藏正文里的原状态栏"></button>' +
+              '</div>' +
+              '<div class="st-sd-row">' +
+                '<div class="st-sd-info"><div class="st-sd-name sm">自动展开折叠内容</div><div class="st-sd-desc">把状态栏里默认收起的分区（&lt;details&gt;、aria-expanded 折叠头）全部展开。</div></div>' +
+                '<button type="button" class="st-sd-sw" data-key="expandAll" role="switch" aria-label="自动展开折叠内容"></button>' +
+              '</div>' +
+              '<div class="st-sd-row">' +
+                '<div class="st-sd-info"><div class="st-sd-name sm">解除固定高度限制</div><div class="st-sd-desc">去掉状态栏自身的高度上限，让它自然撑开，由侧边栏上下滚动。</div></div>' +
+                '<button type="button" class="st-sd-sw" data-key="unlockHeight" role="switch" aria-label="解除固定高度限制"></button>' +
               '</div>' +
               '<div class="st-sd-field">' +
                 '<div class="st-sd-label">调出方式</div>' +
@@ -2667,6 +2689,8 @@ function renderDock() {
     snapshot = {};
   }
   dockState.liveState = snapshot;
+  const dockFlags = { expandAll: !!settings.expandAll, unlockHeight: !!settings.unlockHeight };
+  const flagsKey = (dockFlags.expandAll ? 'e' : '') + (dockFlags.unlockHeight ? 'h' : '');
   // 状态签名只哈希真正影响渲染的东西（当前楼层 / swipe / 正文 / 变量），不序列化整份消息列表
   let snapSig = '';
   try {
@@ -2714,12 +2738,12 @@ function renderDock() {
     if (!isActive) return;
     // 纯静态 HTML（没有脚本、不读变量）：只要 HTML 没变就不重建 iframe，变量更新零开销
     const dynamic = isDynamicHtml(html);
-    const sig = dynamic ? snapSig : 'static:' + hashKey(html);
+    const sig = (dynamic ? snapSig : 'static:' + hashKey(html)) + '|' + flagsKey;
     if (item.html === html && item.frame && item.sig === sig) {
       try { if (item.frame.contentWindow) item.frame.contentWindow.__sdState = snapshot; } catch (e) {}
       return;
     }
-    const doc = buildSourceDoc(html);
+    const doc = buildSourceDoc(html, dockFlags);
     if (!doc) return;
     item.html = html;
     item.sig = sig;

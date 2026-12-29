@@ -683,6 +683,8 @@ function renderDock() {
     snapshot = {};
   }
   dockState.liveState = snapshot;
+  const dockFlags = { expandAll: !!settings.expandAll, unlockHeight: !!settings.unlockHeight };
+  const flagsKey = (dockFlags.expandAll ? 'e' : '') + (dockFlags.unlockHeight ? 'h' : '');
   // 状态签名只哈希真正影响渲染的东西（当前楼层 / swipe / 正文 / 变量），不序列化整份消息列表
   let snapSig = '';
   try {
@@ -730,12 +732,12 @@ function renderDock() {
     if (!isActive) return;
     // 纯静态 HTML（没有脚本、不读变量）：只要 HTML 没变就不重建 iframe，变量更新零开销
     const dynamic = isDynamicHtml(html);
-    const sig = dynamic ? snapSig : 'static:' + hashKey(html);
+    const sig = (dynamic ? snapSig : 'static:' + hashKey(html)) + '|' + flagsKey;
     if (item.html === html && item.frame && item.sig === sig) {
       try { if (item.frame.contentWindow) item.frame.contentWindow.__sdState = snapshot; } catch (e) {}
       return;
     }
-    const doc = buildSourceDoc(html);
+    const doc = buildSourceDoc(html, dockFlags);
     if (!doc) return;
     item.html = html;
     item.sig = sig;

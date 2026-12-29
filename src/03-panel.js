@@ -638,6 +638,14 @@ function ensurePanel() {
                 '<div class="st-sd-info"><div class="st-sd-name sm">隐藏正文里的原状态栏</div><div class="st-sd-desc">关闭后正文里原来的状态栏照常显示（侧边栏仍会渲染）。</div></div>' +
                 '<button type="button" class="st-sd-sw" data-key="hideInChat" role="switch" aria-label="隐藏正文里的原状态栏"></button>' +
               '</div>' +
+              '<div class="st-sd-row">' +
+                '<div class="st-sd-info"><div class="st-sd-name sm">自动展开折叠内容</div><div class="st-sd-desc">把状态栏里默认收起的分区（&lt;details&gt;、aria-expanded 折叠头）全部展开。</div></div>' +
+                '<button type="button" class="st-sd-sw" data-key="expandAll" role="switch" aria-label="自动展开折叠内容"></button>' +
+              '</div>' +
+              '<div class="st-sd-row">' +
+                '<div class="st-sd-info"><div class="st-sd-name sm">解除固定高度限制</div><div class="st-sd-desc">去掉状态栏自身的高度上限，让它自然撑开，由侧边栏上下滚动。</div></div>' +
+                '<button type="button" class="st-sd-sw" data-key="unlockHeight" role="switch" aria-label="解除固定高度限制"></button>' +
+              '</div>' +
               '<div class="st-sd-field">' +
                 '<div class="st-sd-label">调出方式</div>' +
                 '<div class="st-sd-seg" role="radiogroup" aria-label="调出方式">' +

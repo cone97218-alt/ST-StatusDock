@@ -347,11 +347,17 @@ function renderSourceHtml(cand, snapshot) {
 
 const sourceDocCache = new Map();
 /* 文档只由 HTML 本身决定（数据走同源直通，不再内嵌快照），同一份模板只拼一次字符串 */
-function buildSourceDoc(html) {
-  let doc = sourceDocCache.get(html);
+function buildSourceDoc(html, flags) {
+  const fl = flags || {};
+  const key = html + '\u0001' + (fl.unlockHeight ? 'h' : '') + (fl.expandAll ? 'e' : '');
+  let doc = sourceDocCache.get(key);
   if (doc) return doc;
-  const shim = buildBridgeShim();
-  const baseCss = '<style>html,body{margin:0!important;padding:0!important;background:transparent!important;}html{overflow-x:hidden!important;}body{padding:0 2px 4px!important;box-sizing:border-box!important;}</style>';
+  const shim = buildBridgeShim({ expandAll: !!fl.expandAll });
+  let baseCss = '<style>html,body{margin:0!important;padding:0!important;background:transparent!important;}html{overflow-x:hidden!important;}body{padding:0 2px 4px!important;box-sizing:border-box!important;}';
+  if (fl.unlockHeight) {
+    baseCss += 'html,body{height:auto!important;min-height:0!important;max-height:none!important;}body{overflow:visible!important;}body > *{height:auto!important;min-height:0!important;max-height:none!important;overflow:visible!important;}';
+  }
+  baseCss += '</style>';
   if (/<html[\s>]/i.test(html)) {
     if (/<head[^>]*>/i.test(html)) doc = html.replace(/<head[^>]*>/i, (m) => m + baseCss + shim);
     else doc = baseCss + shim + html;
@@ -359,7 +365,7 @@ function buildSourceDoc(html) {
     doc = '<!DOCTYPE html><html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">' + baseCss + shim + '</head><body>' + html + '</body></html>';
   }
   if (sourceDocCache.size > 8) sourceDocCache.clear();
-  sourceDocCache.set(html, doc);
+  sourceDocCache.set(key, doc);
   return doc;
 }
 

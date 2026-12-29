@@ -10,6 +10,8 @@ const DEFAULT_SETTINGS = {
   tabIcon: 'panel',     // panel | star | diamond | menu | spark
   theme: 'auto',        // auto | starry | sunflowers | ...
   hideInChat: true,
+  expandAll: false,    // 状态栏里默认折叠的内容自动展开
+  unlockHeight: false, // 解除状态栏固定高度限制，让它自然撑开、由侧边栏滚动
   panelTheme: 'dark',   // dark | light（设置面板自身的日/夜外观）
   folds: { sources: true, display: false, look: false }, // 设置面板各分区展开状态（true = 展开）；默认只展开「状态栏来源」
 };
@@ -42,7 +44,7 @@ const THEME_LIST = [
   { id: 'mucha', name: '穆夏', sub: '新艺术' },
   { id: 'wave', name: '神奈川冲浪', sub: '浮世绘' },
 ];
-const BOOL_KEYS = ['enabled', 'hideInChat'];
+const BOOL_KEYS = ['enabled', 'hideInChat', 'expandAll', 'unlockHeight'];
 const TEXT_KEYS = ['panelWidth', 'tabLabel', 'tabIcon', 'theme', 'panelTheme'];
 const FOLD_KEYS = ['sources', 'display', 'look'];
 let settings = Object.assign({}, DEFAULT_SETTINGS);
