@@ -276,7 +276,7 @@ async function syncSourceRegexes() {
       writeModifiedCards(modified);
       if (legacyDisabled.length) writeDisabledSet([]);
     }
-    if (changed) later(() => scheduleDockRefresh(120), 120);
+    if (changed) { invalidateCandidates(); later(() => scheduleDockRefresh(120), 120); }
   } catch (e) {
     console.warn('[ST-StatusDock] 状态栏来源同步失败', e);
   }
@@ -317,36 +317,54 @@ function unwrapStatusHtml(html) {
 function renderSourceHtml(cand, snapshot) {
   const raw = String(snapshot.raw || '');
   const re = parseFindRegex(cand.find);
+  const last = cand.__sdLast;
+  if (!re) { cand.__sdLast = { key: '', html: '', dynamic: false }; return ''; }
+  const tpl = String(cand.replace || '');
+  const hasCap = /\$(?:\$|&|`|'|\d{1,2})/.test(tpl);
+  const names = String(snapshot.charName || '') + '\u0001' + String(snapshot.userName || '');
+  const flags = re.flags.indexOf('g') >= 0 ? re.flags : re.flags + 'g';
   let out = '';
-  if (re) {
+  let key;
+  if (!hasCap) {
+    // 纯模板（没有 $ 展开）：只看当前 swipe 有没有命中，命中就整份用模板，不用对几十 KB 字符串做替换
+    let m = null;
+    try { m = new RegExp(re.source, flags).exec(raw); } catch (e) {}
+    key = names + '\u0001' + (m ? '1' : '0');
+    if (last && last.key === key) return last.html;
+    out = m ? tpl : '';
+  } else {
+    key = names + '\u0001' + raw;
+    if (last && last.key === key) return last.html;
     try {
-      const flags = re.flags.indexOf('g') >= 0 ? re.flags : re.flags + 'g';
       const gre = new RegExp(re.source, flags);
       const parts = [];
       let m;
       let guard = 0;
       while ((m = gre.exec(raw)) && guard++ < 30) {
-        if (m[0] === '') {
-          // 零宽匹配（如 /$/、/^/ 这类把状态栏追加到末尾的正则）同样算命中，只插一次
-          parts.push(expandReplace(cand.replace, m));
-          break;
-        }
-        // 只取「这一处命中被替换成的 HTML」，不保留命中之外的正文
-        parts.push(expandReplace(cand.replace, m));
+        if (m[0] === '') { parts.push(expandReplace(tpl, m)); break; }
+        parts.push(expandReplace(tpl, m));
       }
       if (parts.length) out = parts.join('\n');
     } catch (e) {}
   }
-  // 只认「当前 swipe 的正文里真的命中了 find_regex」：没命中就不显示，绝不拿模板硬凑
-  if (!out) return '';
+  if (!out) {
+    cand.__sdLast = { key: key, html: '', dynamic: false };
+    return '';
+  }
   out = unwrapStatusHtml(out);
-  if (!out) return '';
+  if (!out) {
+    cand.__sdLast = { key: key, html: '', dynamic: false };
+    return '';
+  }
   out = applyMacros(out);
+  cand.__sdLast = { key: key, html: out, dynamic: isDynamicHtmlStr(out) };
   return out;
 }
 
-const sourceDocCache = new Map();
-/* 文档只由 HTML 本身决定（数据走同源直通，不再内嵌快照），同一份模板只拼一次字符串 */
+function isDynamicHtmlStr(html) {
+  return /<script|onclick|onchange|oninput|addEventListener|getVariables|getAllVariables|getChatMessages|Mvu\.|stat_data/i.test(String(html || ''));
+}
+
 function buildSourceDoc(html, flags) {
   const fl = flags || {};
   const key = html + '\u0001' + (fl.unlockHeight ? 'h' : '') + (fl.expandAll ? 'e' : '');

@@ -696,7 +696,14 @@ function renderDock() {
   // 状态签名只哈希真正影响渲染的东西（当前楼层 / swipe / 正文 / 变量），不序列化整份消息列表
   let snapSig = '';
   try {
-    snapSig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.raw, snapshot.latest, snapshot.chat, snapshot.globals]));
+    const slim = (v) => {
+      if (!v || typeof v !== 'object') return v;
+      if (v.schema === undefined && v.initialized_lorebooks === undefined) return v;
+      const o = {};
+      for (const k in v) { if (k === 'schema' || k === 'initialized_lorebooks') continue; o[k] = v[k]; }
+      return o;
+    };
+    snapSig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.raw, slim(snapshot.latest), snapshot.chat, snapshot.globals]));
   } catch (e) { snapSig = ''; }
 
   // 先算出所有来源的 HTML：当前 swipe 没有命中占位符的来源直接不显示（不出提示、不占位）
@@ -739,7 +746,8 @@ function renderDock() {
     item.wrap.classList.toggle('st-sd-item-off', !isActive);
     if (!isActive) return;
     // 纯静态 HTML（没有脚本、不读变量）：只要 HTML 没变就不重建 iframe，变量更新零开销
-    const dynamic = isDynamicHtml(html);
+    const info = cand.__sdLast && cand.__sdLast.html === html ? cand.__sdLast : null;
+    const dynamic = info ? info.dynamic : isDynamicHtml(html);
     const sig = (dynamic ? snapSig : 'static:' + hashKey(html)) + '|' + flagsKey;
     if (item.html === html && item.frame && item.sig === sig) {
       try { if (item.frame.contentWindow) item.frame.contentWindow.__sdState = snapshot; } catch (e) {}
@@ -769,7 +777,11 @@ function scheduleSoftRefresh(delay) {
       const snapshot = buildSnapshot();
       dockState.liveState = snapshot;
       let sig = '';
-      try { sig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.raw, snapshot.latest, snapshot.chat, snapshot.globals])); } catch (e) {}
+      try {
+        const lv = snapshot.latest || {};
+        const slim = (lv.schema === undefined && lv.initialized_lorebooks === undefined) ? lv : (() => { const o = {}; for (const k in lv) { if (k === 'schema' || k === 'initialized_lorebooks') continue; o[k] = lv[k]; } return o; })();
+        sig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.raw, slim, snapshot.chat, snapshot.globals]));
+      } catch (e) {}
       Object.keys(dockState.items).forEach((n) => {
         const it = dockState.items[n];
         if (!it) return;

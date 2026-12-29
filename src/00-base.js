@@ -460,7 +460,10 @@ var list=[];
 var ds=document.querySelectorAll('details:not([open])');for(var i=0;i<ds.length;i++)list.push(ds[i]);
 var ae=document.querySelectorAll('[aria-expanded="false"]');for(var j=0;j<ae.length;j++)list.push(ae[j]);
 for(var k=0;k<list.length;k++){
-var el=list[k];var skip=false;
+var el=list[k];
+// 只处理初始状态就可见的折叠项：藏在别的折叠内容里的二次交互折叠此时没有布局盒子，直接跳过
+try{if(!el.getClientRects||el.getClientRects().length===0)continue;}catch(e){}
+var skip=false;
 for(var p=el.parentElement;p&&p!==document.body;p=p.parentElement){if(p.__sdAutoExpanded){skip=true;break;}}
 if(skip)continue;
 el.__sdAutoExpanded=true;

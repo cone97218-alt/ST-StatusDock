@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.8 | 通用状态栏侧边栏 | built 2026-12-29T18:18:49.782Z */
+/*! ST-StatusDock v0.10.9 | 通用状态栏侧边栏 | built 2026-12-29T18:26:01.448Z */
 (function () {
 'use strict';
-const VERSION = "0.10.8";
+const VERSION = "0.10.9";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -466,7 +466,10 @@ var list=[];
 var ds=document.querySelectorAll('details:not([open])');for(var i=0;i<ds.length;i++)list.push(ds[i]);
 var ae=document.querySelectorAll('[aria-expanded="false"]');for(var j=0;j<ae.length;j++)list.push(ae[j]);
 for(var k=0;k<list.length;k++){
-var el=list[k];var skip=false;
+var el=list[k];
+// 只处理初始状态就可见的折叠项：藏在别的折叠内容里的二次交互折叠此时没有布局盒子，直接跳过
+try{if(!el.getClientRects||el.getClientRects().length===0)continue;}catch(e){}
+var skip=false;
 for(var p=el.parentElement;p&&p!==document.body;p=p.parentElement){if(p.__sdAutoExpanded){skip=true;break;}}
 if(skip)continue;
 el.__sdAutoExpanded=true;
@@ -1001,7 +1004,7 @@ async function syncSourceRegexes() {
       writeModifiedCards(modified);
       if (legacyDisabled.length) writeDisabledSet([]);
     }
-    if (changed) later(() => scheduleDockRefresh(120), 120);
+    if (changed) { invalidateCandidates(); later(() => scheduleDockRefresh(120), 120); }
   } catch (e) {
     console.warn('[ST-StatusDock] 状态栏来源同步失败', e);
   }
@@ -1042,36 +1045,54 @@ function unwrapStatusHtml(html) {
 function renderSourceHtml(cand, snapshot) {
   const raw = String(snapshot.raw || '');
   const re = parseFindRegex(cand.find);
+  const last = cand.__sdLast;
+  if (!re) { cand.__sdLast = { key: '', html: '', dynamic: false }; return ''; }
+  const tpl = String(cand.replace || '');
+  const hasCap = /\$(?:\$|&|`|'|\d{1,2})/.test(tpl);
+  const names = String(snapshot.charName || '') + '\u0001' + String(snapshot.userName || '');
+  const flags = re.flags.indexOf('g') >= 0 ? re.flags : re.flags + 'g';
   let out = '';
-  if (re) {
+  let key;
+  if (!hasCap) {
+    // 纯模板（没有 $ 展开）：只看当前 swipe 有没有命中，命中就整份用模板，不用对几十 KB 字符串做替换
+    let m = null;
+    try { m = new RegExp(re.source, flags).exec(raw); } catch (e) {}
+    key = names + '\u0001' + (m ? '1' : '0');
+    if (last && last.key === key) return last.html;
+    out = m ? tpl : '';
+  } else {
+    key = names + '\u0001' + raw;
+    if (last && last.key === key) return last.html;
     try {
-      const flags = re.flags.indexOf('g') >= 0 ? re.flags : re.flags + 'g';
       const gre = new RegExp(re.source, flags);
       const parts = [];
       let m;
       let guard = 0;
       while ((m = gre.exec(raw)) && guard++ < 30) {
-        if (m[0] === '') {
-          // 零宽匹配（如 /$/、/^/ 这类把状态栏追加到末尾的正则）同样算命中，只插一次
-          parts.push(expandReplace(cand.replace, m));
-          break;
-        }
-        // 只取「这一处命中被替换成的 HTML」，不保留命中之外的正文
-        parts.push(expandReplace(cand.replace, m));
+        if (m[0] === '') { parts.push(expandReplace(tpl, m)); break; }
+        parts.push(expandReplace(tpl, m));
       }
       if (parts.length) out = parts.join('\n');
     } catch (e) {}
   }
-  // 只认「当前 swipe 的正文里真的命中了 find_regex」：没命中就不显示，绝不拿模板硬凑
-  if (!out) return '';
+  if (!out) {
+    cand.__sdLast = { key: key, html: '', dynamic: false };
+    return '';
+  }
   out = unwrapStatusHtml(out);
-  if (!out) return '';
+  if (!out) {
+    cand.__sdLast = { key: key, html: '', dynamic: false };
+    return '';
+  }
   out = applyMacros(out);
+  cand.__sdLast = { key: key, html: out, dynamic: isDynamicHtmlStr(out) };
   return out;
 }
 
-const sourceDocCache = new Map();
-/* 文档只由 HTML 本身决定（数据走同源直通，不再内嵌快照），同一份模板只拼一次字符串 */
+function isDynamicHtmlStr(html) {
+  return /<script|onclick|onchange|oninput|addEventListener|getVariables|getAllVariables|getChatMessages|Mvu\.|stat_data/i.test(String(html || ''));
+}
+
 function buildSourceDoc(html, flags) {
   const fl = flags || {};
   const key = html + '\u0001' + (fl.unlockHeight ? 'h' : '') + (fl.expandAll ? 'e' : '');
@@ -2742,7 +2763,14 @@ function renderDock() {
   // 状态签名只哈希真正影响渲染的东西（当前楼层 / swipe / 正文 / 变量），不序列化整份消息列表
   let snapSig = '';
   try {
-    snapSig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.raw, snapshot.latest, snapshot.chat, snapshot.globals]));
+    const slim = (v) => {
+      if (!v || typeof v !== 'object') return v;
+      if (v.schema === undefined && v.initialized_lorebooks === undefined) return v;
+      const o = {};
+      for (const k in v) { if (k === 'schema' || k === 'initialized_lorebooks') continue; o[k] = v[k]; }
+      return o;
+    };
+    snapSig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.raw, slim(snapshot.latest), snapshot.chat, snapshot.globals]));
   } catch (e) { snapSig = ''; }
 
   // 先算出所有来源的 HTML：当前 swipe 没有命中占位符的来源直接不显示（不出提示、不占位）
@@ -2785,7 +2813,8 @@ function renderDock() {
     item.wrap.classList.toggle('st-sd-item-off', !isActive);
     if (!isActive) return;
     // 纯静态 HTML（没有脚本、不读变量）：只要 HTML 没变就不重建 iframe，变量更新零开销
-    const dynamic = isDynamicHtml(html);
+    const info = cand.__sdLast && cand.__sdLast.html === html ? cand.__sdLast : null;
+    const dynamic = info ? info.dynamic : isDynamicHtml(html);
     const sig = (dynamic ? snapSig : 'static:' + hashKey(html)) + '|' + flagsKey;
     if (item.html === html && item.frame && item.sig === sig) {
       try { if (item.frame.contentWindow) item.frame.contentWindow.__sdState = snapshot; } catch (e) {}
@@ -2815,7 +2844,11 @@ function scheduleSoftRefresh(delay) {
       const snapshot = buildSnapshot();
       dockState.liveState = snapshot;
       let sig = '';
-      try { sig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.raw, snapshot.latest, snapshot.chat, snapshot.globals])); } catch (e) {}
+      try {
+        const lv = snapshot.latest || {};
+        const slim = (lv.schema === undefined && lv.initialized_lorebooks === undefined) ? lv : (() => { const o = {}; for (const k in lv) { if (k === 'schema' || k === 'initialized_lorebooks') continue; o[k] = lv[k]; } return o; })();
+        sig = hashKey(JSON.stringify([snapshot.currentId, snapshot.swipeId, snapshot.raw, slim, snapshot.chat, snapshot.globals]));
+      } catch (e) {}
       Object.keys(dockState.items).forEach((n) => {
         const it = dockState.items[n];
         if (!it) return;
