@@ -106,6 +106,8 @@ const dockState = {
   active: '',
   liveState: null,
   dirty: true,
+  opening: false,
+  lastEmptyToast: 0,
   tabPos: null,
   lastDockSide: 'left',
   dragSuppressClick: false,
@@ -444,7 +446,8 @@ function syncDockUi() {
   const enabled = !!settings.enabled;
   const dock = settings.mode === 'sidebar';
   const full = settings.size === 'fullscreen';
-  const open = enabled && dockState.open;
+  const hasContent = Object.keys(dockState.items).length > 0;
+  const open = enabled && dockState.open && hasContent;
   const pane = dockState.pane;
   const side = tabDockSide();
   syncTabAppearance();
@@ -704,6 +707,11 @@ function renderDock() {
   if (dockState.active && visibleNames.indexOf(dockState.active) < 0) dockState.active = '';
   if (!dockState.active && visibleNames.length) dockState.active = visibleNames[0];
   syncTabs(visibleNames);
+  // 当前 swipe 没有任何可显示的状态栏：不要留着空的透明面板/遮罩挡住酒馆，直接收起
+  if (!visible.length) {
+    if (dockState.open) closeDock();
+    return;
+  }
 
   visible.forEach((v) => {
     const cand = v.cand;
@@ -732,7 +740,11 @@ function renderDock() {
     item.html = html;
     item.sig = sig;
     if (!item.frame) createFrame(item, doc, false);
-    else createFrame(item, doc, true);
+    else {
+      // 面板刚从关闭状态打开时，旧内容可能已经过期（比如上一楼才有的界面），先藏起来，等新内容就绪再交换
+      if (dockState.opening) { try { item.frame.style.visibility = 'hidden'; } catch (e) {} }
+      createFrame(item, doc, true);
+    }
   });
 }
 
@@ -770,22 +782,37 @@ function openDock() {
     return;
   }
   ensureDockDom();
+  // 先按最新快照对齐内容（移除当前 swipe 已经没有的来源、切换到正确的标签页），再显示面板：
+  // 避免滑入时先闪一下旧内容（比如上一楼才有的界面 I）
+  dockState.opening = true;
+  try {
+    renderDock();
+  } catch (e) {
+    console.warn('[ST-StatusDock] 渲染状态栏失败', e);
+  } finally {
+    dockState.opening = false;
+  }
+  if (!Object.keys(dockState.items).length) {
+    // 当前楼层 / 当前 swipe 没有可显示的状态栏：不打开面板、不铺遮罩，酒馆照常可点
+    const now = Date.now();
+    if (now - dockState.lastEmptyToast > 1500) {
+      dockState.lastEmptyToast = now;
+      toast('info', '当前这一楼没有可显示的状态栏');
+    }
+    return;
+  }
   dockState.open = true;
   syncDockUi();
   startFitTimer();
-  // 先让面板开始滑入：有缓存内容就直接滑出（不阻塞动画），动画结束后再静默刷新；
-  // 首次打开没有缓存时，等下一帧再构建 iframe，避免和首帧动画抢主线程。
-  const hasItems = Object.keys(dockState.items).length > 0;
-  const doRender = () => {
+  // 滑入后再静默刷新一次，接住动画期间可能到来的新数据
+  later(() => {
     if (!dockState.open || !settings.enabled) return;
     try {
       renderDock();
     } catch (e) {
       console.warn('[ST-StatusDock] 渲染状态栏失败', e);
     }
-  };
-  if (hasItems) later(doRender, 16);
-  else later(doRender, 20);
+  }, 300);
 }
 
 function closeDock() {
