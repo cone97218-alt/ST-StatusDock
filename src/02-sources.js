@@ -326,31 +326,18 @@ function renderSourceHtml(cand, snapshot) {
       let m;
       let guard = 0;
       while ((m = gre.exec(raw)) && guard++ < 30) {
-        if (m[0] === '') { gre.lastIndex++; continue; }
+        if (m[0] === '') {
+          // 零宽匹配（如 /$/、/^/ 这类把状态栏追加到末尾的正则）同样算命中，只插一次
+          parts.push(expandReplace(cand.replace, m));
+          break;
+        }
         // 只取「这一处命中被替换成的 HTML」，不保留命中之外的正文
         parts.push(expandReplace(cand.replace, m));
       }
       if (parts.length) out = parts.join('\n');
     } catch (e) {}
   }
-  if (!out) {
-    // 本楼当前 swipe 没匹配到占位符：如果同一楼其他 swipe 能匹配上，说明状态栏本身就是随 swipe 出现的，
-    // 当前 swipe 就是没有状态栏，不能再拿模板硬凑（否则会把别的 swipe 的状态栏显示出来）
-    let otherSwipeHas = false;
-    if (re) {
-      try {
-        const swipes = Array.isArray(snapshot.swipes) ? snapshot.swipes : [];
-        const cur = Number(snapshot.swipeId || 0);
-        const tre = new RegExp(re.source, re.flags.replace(/g/g, ''));
-        for (let i = 0; i < swipes.length; i++) {
-          if (i === cur) continue;
-          if (tre.test(String(swipes[i] || ''))) { otherSwipeHas = true; break; }
-        }
-      } catch (e) {}
-    }
-    // 没有任何 swipe 命中占位符、且模板不依赖捕获组：按原模板渲染（纯变量驱动的状态栏）
-    if (!otherSwipeHas && !/\$[1-9]/.test(cand.replace)) out = cand.replace;
-  }
+  // 只认「当前 swipe 的正文里真的命中了 find_regex」：没命中就不显示，绝不拿模板硬凑
   if (!out) return '';
   out = unwrapStatusHtml(out);
   if (!out) return '';

@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.0 | 通用状态栏侧边栏 | built 2026-12-29T16:15:05.666Z */
+/*! ST-StatusDock v0.10.1 | 通用状态栏侧边栏 | built 2026-12-29T16:57:14.139Z */
 (function () {
 'use strict';
-const VERSION = "0.10.0";
+const VERSION = "0.10.1";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -337,6 +337,49 @@ function buildSnapshot() {
   };
 }
 
+/* ---- 宿主（酒馆助手脚本 iframe）真实 API 直通：面板 iframe 与宿主同源，可以直接同步调用 ---- */
+const SD_API_NAMES = ['getVariables','getAllVariables','replaceVariables','updateVariablesWith','insertOrAssignVariables','insertVariables','deleteVariable','getChatMessages','setChatMessages','setChatMessage','createChatMessages','deleteChatMessages','rotateChatMessages','getLorebookEntries','getLorebookEntry','createLorebookEntries','deleteLorebookEntries','setLorebookEntries','updateLorebookEntriesWith','replaceLorebookEntries','getLorebooks','getLorebook','getLorebookSettings','setLorebookSettings','getWorldbook','getWorldbookNames','getCharWorldbookNames','getGlobalWorldbookNames','getChatWorldbookName','getCharLorebooks','getGlobalLorebooks','getCharacterLorebooks','getChatLorebookName','updateWorldbookWith','replaceWorldbook','createWorldbook','deleteWorldbook','getCharacter','getCharacters','getCharacterNames','getCurrentCharacterName','getCurrentCharacterId','getPreset','getPresetNames','getTavernRegexes','formatAsTavernRegexedString','substitudeMacros','substituteParams','triggerSlash','generate','generateRaw','getButtonEvent','injectPrompts','uninjectPrompts','getScriptId','getIframeName','eventEmit','getLorebookEntries','getWorldbookEntries','setWorldbookEntries','updateWorldbookWith','getChatMessages','getVariables'];
+const SD_MUTATING = {replaceVariables:1,updateVariablesWith:1,insertOrAssignVariables:1,insertVariables:1,deleteVariable:1,setChatMessages:1,setChatMessage:1,createChatMessages:1,deleteChatMessages:1,rotateChatMessages:1,replaceMvuData:1,parseMessage:1,createLorebookEntries:1,deleteLorebookEntries:1,setLorebookEntries:1,updateLorebookEntriesWith:1,replaceLorebookEntries:1,updateWorldbookWith:1,replaceWorldbook:1,createWorldbook:1,deleteWorldbook:1,triggerSlash:1,setLorebookSettings:1};
+const hostApiCache = {};
+function hostGlobal(name) {
+  if (Object.prototype.hasOwnProperty.call(hostApiCache, name)) return hostApiCache[name];
+  let fn;
+  try {
+    fn = (new Function('return typeof ' + name + ' !== "undefined" ? ' + name + ' : undefined;'))();
+  } catch (e) { fn = undefined; }
+  hostApiCache[name] = fn;
+  return fn;
+}
+function callHostApi(name, args) {
+  const a = Array.prototype.slice.call(args || []);
+  if (name === '__stContext') {
+    try { return hostWin.SillyTavern.getContext(); } catch (e) { return null; }
+  }
+  if (SD_API_NAMES.indexOf(name) < 0) throw new Error('unsupported api: ' + name);
+  let fn = hostGlobal(name);
+  if (typeof fn !== 'function') {
+    try { if (hostWin && typeof hostWin[name] === 'function') fn = hostWin[name].bind(hostWin); } catch (e) {}
+  }
+  if (typeof fn !== 'function') throw new Error(name + ' 不可用');
+  const res = fn.apply(null, a);
+  if (res && typeof res.then === 'function') {
+    try { res.then(() => scheduleDockRefresh(250), () => {}); } catch (e) {}
+  } else if (SD_MUTATING[name]) {
+    scheduleDockRefresh(250);
+  }
+  return res;
+}
+function bindFrameApi(frame) {
+  try {
+    const w = frame.contentWindow;
+    if (!w) return;
+    w.__sdCall = callHostApi;
+    try { if (hostWin.jQuery) { w.jQuery = hostWin.jQuery; w.$ = hostWin.jQuery; } } catch (e) {}
+    try { if (hostWin._) w._ = hostWin._; } catch (e) {}
+    try { if (!w._) { const lo = hostGlobal('_'); if (lo) w._ = lo; } } catch (e) {}
+  } catch (e) {}
+}
+
 /* ---- iframe 内桥接 shim ---- */
 function buildBridgeShim(snapshot, snapJson) {
   const S = (snapJson || JSON.stringify(snapshot)).replace(/</g, '\\u003c');
@@ -346,6 +389,12 @@ var pending={},seq=0;
 window.addEventListener("message",function(ev){var d=ev.data;if(!d||d.__stStatusDock!=="result")return;var p=pending[d.id];if(!p)return;delete pending[d.id];if(d.ok)p.resolve(d.result);else p.reject(new Error(d.error||"call failed"));});
 function call(method,args){return new Promise(function(resolve,reject){var id="c"+(++seq);pending[id]={resolve:resolve,reject:reject};try{window.parent.postMessage({__stStatusDock:"call",id:id,method:method,args:args},"*");}catch(e){delete pending[id];reject(e);}});}
 window.__stStatusDockSetSnapshot=function(n){S=n||{};};
+var SD_API=${JSON.stringify(SD_API_NAMES)};
+for(var ai=0;ai<SD_API.length;ai++){(function(n){if(typeof window[n]==='function')return;window[n]=function(){if(typeof window.__sdCall!=='function')throw new Error('bridge not ready: '+n);return window.__sdCall(n,arguments);};})(SD_API[ai]);}
+function hostCall(n,args){if(typeof window.__sdCall!=='function')return {ok:false};try{return {ok:true,v:window.__sdCall(n,args)};}catch(e){return {ok:false,e:e};}}
+var evStops=[];
+function stopEvents(){for(var i=0;i<evStops.length;i++){try{evStops[i]&&evStops[i].stop&&evStops[i].stop();}catch(e){}}evStops=[];}
+window.addEventListener('pagehide',stopEvents);window.addEventListener('unload',stopEvents);
 function msgs(){return Array.isArray(S.messages)?S.messages:[];}
 function chatLen(){return Number(S.chatLen||0)||msgs().length;}
 function byId(id){var a=msgs();for(var i=0;i<a.length;i++){if(a[i].message_id===id)return a[i];}return null;}
@@ -361,6 +410,10 @@ return S.all||{};};
 window.getAllVariables=function(){return S.all||{};};
 window.getCurrentMessageId=function(){return S.currentId;};
 window.getLastMessageId=function(){return S.lastId;};
+window.eventOn=function(t,l){var r=hostCall('eventOn',arguments);if(r.ok){evStops.push(r.v);return r.v;}return {stop:function(){}};};
+window.eventOnce=function(t,l){var r=hostCall('eventOnce',arguments);if(r.ok)return r.v;return {stop:function(){}};};
+window.eventRemoveListener=function(t,l){return hostCall('eventRemoveListener',arguments);};
+window.eventEmit=function(t){return hostCall('eventEmit',arguments);};
 window.getChatMessages=function(arg,opt){opt=opt||{};
 var a=msgs(),total=chatLen();
 var role=opt.role||"all",hide=opt.hide_state||"all",inc=!!opt.include_swipes;
@@ -382,16 +435,16 @@ if(inc){out.push({message_id:it.message_id,name:it.name,role:it.role,is_hidden:!
 else{out.push({message_id:it.message_id,name:it.name,role:it.role,is_hidden:!!it.is_hidden,message:it.message,data:data,extra:{},swipe_id:it.swipe_id||0,swipes:sw,swipes_data:sd});}
 }
 return out;};
-window.setChatMessages=function(list,opt){return call("setChatMessages",[list||[],opt||{}]).then(function(){return true;});};
-window.triggerSlash=function(cmd){return call("triggerSlash",[String(cmd)]);};
+window.setChatMessages=function(list,opt){var r=hostCall('setChatMessages',arguments);if(r.ok)return r.v;return call("setChatMessages",[list||[],opt||{}]).then(function(){return true;});};
+window.triggerSlash=function(cmd){var r=hostCall('triggerSlash',arguments);if(r.ok)return r.v;return call("triggerSlash",[String(cmd)]);};
 window.waitGlobalInitialized=function(){return Promise.resolve();};
-window.eventOn=function(){};window.eventRemoveListener=function(){};window.eventOnce=function(){};
-window.replaceVariables=function(vars,opt){return call("replaceVariables",[vars||{},opt||{type:"chat"}]).then(function(){return true;});};
-window.insertOrAssignVariables=function(vars,opt){return call("insertOrAssignVariables",[vars||{},opt||{type:"chat"}]).then(function(){return true;});};
-window.updateVariablesWith=function(updater,opt){opt=opt||{type:"chat"};var cur;try{cur=window.getVariables(opt);}catch(e){cur={};}var res;try{res=updater(cur);}catch(e){return Promise.reject(e);}
+
+window.replaceVariables=function(vars,opt){var r=hostCall('replaceVariables',arguments);if(r.ok)return r.v;return call("replaceVariables",[vars||{},opt||{type:"chat"}]).then(function(){return true;});};
+window.insertOrAssignVariables=function(vars,opt){var r=hostCall('insertOrAssignVariables',arguments);if(r.ok)return r.v;return call("insertOrAssignVariables",[vars||{},opt||{type:"chat"}]).then(function(){return true;});};
+window.updateVariablesWith=function(updater,opt){var hr=hostCall('updateVariablesWith',arguments);if(hr.ok)return hr.v;opt=opt||{type:"chat"};var cur;try{cur=window.getVariables(opt);}catch(e){cur={};}var res;try{res=updater(cur);}catch(e){return Promise.reject(e);}
 if(res&&typeof res.then==="function")return res.then(function(nv){nv=nv||{};return call("replaceVariables",[nv,opt]).then(function(){return nv;});});
 res=res||{};return call("replaceVariables",[res,opt]).then(function(){return res;});};
-window.deleteVariable=function(key,opt){return call("deleteVariable",[String(key),opt||{type:"chat"}]).then(function(){return true;});};
+window.deleteVariable=function(key,opt){var r=hostCall('deleteVariable',arguments);if(r.ok)return r.v;return call("deleteVariable",[String(key),opt||{type:"chat"}]).then(function(){return true;});};
 window.Mvu={events:{VARIABLE_INITIALIZED:"mag_variable_initialized",VARIABLE_UPDATE_STARTED:"mag_variable_update_started",COMMAND_PARSED:"mag_command_parsed",VARIABLE_UPDATE_ENDED:"mag_variable_update_ended",BEFORE_MESSAGE_UPDATE:"mag_before_message_update"},
 getMvuData:function(opt){return window.getVariables(opt||{type:"message",message_id:S.currentId});},
 getCurrentMvuData:function(){return S.latest||{};},
@@ -399,7 +452,7 @@ parseMessage:function(text,old){return call("parseMessage",[String(text),old||wi
 replaceMvuData:function(data,opt){return call("replaceMvuData",[data||{},opt||{type:"message",message_id:S.currentId}]).then(function(){return true;});},
 replaceCurrentMvuData:function(data){return window.Mvu.replaceMvuData(data,{type:"message",message_id:S.currentId});}};
 window.toastr={info:function(m,t){call("toast",["info",String(m||"")]).catch(function(){});},success:function(m,t){call("toast",["success",String(m||"")]).catch(function(){});},warning:function(m,t){call("toast",["warning",String(m||"")]).catch(function(){});},error:function(m,t){call("toast",["error",String(m||"")]).catch(function(){});}};
-window.SillyTavern={getContext:function(){return {name1:S.charName||"",name2:S.userName||"",chat:msgs().map(function(m){return {name:m.name,is_user:m.role==="user",is_system:m.role==="system",mes:m.message};})};}};
+window.SillyTavern={getContext:function(){var r=hostCall('__stContext',[]);if(r.ok&&r.v)return r.v;return {name1:S.charName||"",name2:S.userName||"",chat:msgs().map(function(m){return {name:m.name,is_user:m.role==="user",is_system:m.role==="system",mes:m.message};})};}};
 })();`;
   return '<script>' + shim + '<\/script>';
 }
@@ -960,31 +1013,18 @@ function renderSourceHtml(cand, snapshot) {
       let m;
       let guard = 0;
       while ((m = gre.exec(raw)) && guard++ < 30) {
-        if (m[0] === '') { gre.lastIndex++; continue; }
+        if (m[0] === '') {
+          // 零宽匹配（如 /$/、/^/ 这类把状态栏追加到末尾的正则）同样算命中，只插一次
+          parts.push(expandReplace(cand.replace, m));
+          break;
+        }
         // 只取「这一处命中被替换成的 HTML」，不保留命中之外的正文
         parts.push(expandReplace(cand.replace, m));
       }
       if (parts.length) out = parts.join('\n');
     } catch (e) {}
   }
-  if (!out) {
-    // 本楼当前 swipe 没匹配到占位符：如果同一楼其他 swipe 能匹配上，说明状态栏本身就是随 swipe 出现的，
-    // 当前 swipe 就是没有状态栏，不能再拿模板硬凑（否则会把别的 swipe 的状态栏显示出来）
-    let otherSwipeHas = false;
-    if (re) {
-      try {
-        const swipes = Array.isArray(snapshot.swipes) ? snapshot.swipes : [];
-        const cur = Number(snapshot.swipeId || 0);
-        const tre = new RegExp(re.source, re.flags.replace(/g/g, ''));
-        for (let i = 0; i < swipes.length; i++) {
-          if (i === cur) continue;
-          if (tre.test(String(swipes[i] || ''))) { otherSwipeHas = true; break; }
-        }
-      } catch (e) {}
-    }
-    // 没有任何 swipe 命中占位符、且模板不依赖捕获组：按原模板渲染（纯变量驱动的状态栏）
-    if (!otherSwipeHas && !/\$[1-9]/.test(cand.replace)) out = cand.replace;
-  }
+  // 只认「当前 swipe 的正文里真的命中了 find_regex」：没命中就不显示，绝不拿模板硬凑
   if (!out) return '';
   out = unwrapStatusHtml(out);
   if (!out) return '';
@@ -1045,7 +1085,7 @@ const PANEL_CSS = `
 #st-status-dock-panel.show::before { opacity: 1; }
 /* 关闭状态下把卡片内所有后代强制隐藏：折叠动画给 .st-sd-sec-inner 写了 visibility: visible，
    会覆盖从面板继承下来的 hidden，必须在未显示时显式压掉，否则关闭面板后来源列表/说明文字会残留在页面上 */
-#st-status-dock-panel:not(.show) .st-sd-card, #st-status-dock-panel:not(.show) .st-sd-card * { visibility: hidden !important; pointer-events: none !important; }
+#st-status-dock-panel:not(.show) .st-sd-card, #st-status-dock-panel:not(.show) .st-sd-card * { visibility: hidden !important; pointer-events: none !important; transition: none !important; }
 #st-status-dock-panel *, #st-status-dock-panel *::before, #st-status-dock-panel *::after { box-sizing: border-box; }
 
 /* ---- 日 / 夜配色变量（默认夜间） ---- */
@@ -2453,6 +2493,7 @@ function createFrame(item, doc, isSwap) {
   }
   let done = false;
   frame.addEventListener('load', () => {
+    bindFrameApi(frame);
     if (done) return;
     done = true;
     fitFrame(frame, item);
@@ -2476,6 +2517,7 @@ function createFrame(item, doc, isSwap) {
     }, 450);
   });
   item.wrap.appendChild(frame);
+  bindFrameApi(frame);
   frame.srcdoc = doc;
 }
 

@@ -517,6 +517,7 @@ function createFrame(item, doc, isSwap) {
   }
   let done = false;
   frame.addEventListener('load', () => {
+    bindFrameApi(frame);
     if (done) return;
     done = true;
     fitFrame(frame, item);
@@ -540,6 +541,7 @@ function createFrame(item, doc, isSwap) {
     }, 450);
   });
   item.wrap.appendChild(frame);
+  bindFrameApi(frame);
   frame.srcdoc = doc;
 }
 
