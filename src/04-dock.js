@@ -1227,6 +1227,7 @@ function mountDockApp() {
   if (lifecycle.mounted || disposed) return;
   ensureHostStyle();
   installCallBridge();
+  publishHostBridge();
   initDock();
   mountMenuEntry();
   ensurePanel();

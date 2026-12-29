@@ -460,16 +460,19 @@ var FLAGS=${JSON.stringify(flags || {})};
 // 否则卡片会把 <dialog> 弹窗挂到酒馆页面 body 上并 showModal，整屏被模态遮罩盖住（还关不掉）
 try{Object.defineProperty(window,'frameElement',{get:function(){return null;},configurable:true});}catch(e){}
 var EMPTY={messages:[],latest:{},all:{},chat:{},globals:{global:{},character:{},script:{}},currentId:0,lastId:0,latestId:0,chatLen:0,swipeId:0,swipes:[]};
-function live(){var s=window.__sdState;return (s&&typeof s==='object')?s:EMPTY;}
+function live(){var s=window.__sdState;if(s&&typeof s==='object')return s;if(HOST&&HOST.getState){try{var h=HOST.getState();if(h&&typeof h==='object')return h;}catch(e){}}return EMPTY;}
+var HOST=null;try{HOST=(window.parent&&window.parent.__ST_STATUS_DOCK_HOST__)||null;}catch(e){}
 var pending={},seq=0;
 window.addEventListener("message",function(ev){var d=ev.data;if(!d||d.__stStatusDock!=="result")return;var p=pending[d.id];if(!p)return;delete pending[d.id];if(d.ok)p.resolve(d.result);else p.reject(new Error(d.error||"call failed"));});
 function call(method,args){return new Promise(function(resolve,reject){var id="c"+(++seq);pending[id]={resolve:resolve,reject:reject};try{window.parent.postMessage({__stStatusDock:"call",id:id,method:method,args:args},"*");}catch(e){delete pending[id];reject(e);}});}
 window.__stStatusDockSetSnapshot=function(n){window.__sdState=n||EMPTY;};
 var SD_API=${JSON.stringify(SD_API_NAMES)};
-for(var ai=0;ai<SD_API.length;ai++){(function(n){if(typeof window[n]==='function')return;window[n]=function(){if(typeof window.__sdCall!=='function')throw new Error('bridge not ready: '+n);return window.__sdCall(n,arguments);};})(SD_API[ai]);}
-function hostCall(n,args){if(typeof window.__sdCall!=='function')return {ok:false};try{return {ok:true,v:window.__sdCall(n,args)};}catch(e){return {ok:false,e:e};}}
+for(var ai=0;ai<SD_API.length;ai++){(function(n){if(typeof window[n]==='function')return;window[n]=function(){var r=hostCall(n,arguments);if(!r.ok)throw (r.e||new Error('bridge not ready: '+n));return r.v;};})(SD_API[ai]);}
+function hostCall(n,args){if(typeof window.__sdCall==='function'){try{return {ok:true,v:window.__sdCall(n,args)};}catch(e){return {ok:false,e:e};}}if(HOST&&HOST.call){try{return {ok:true,v:HOST.call(n,args)};}catch(e){return {ok:false,e:e};}}return {ok:false};}
 try{var PJ=window.parent;if(!window.$&&PJ&&PJ.jQuery){window.jQuery=PJ.jQuery;window.$=PJ.jQuery;}}catch(e){}
+try{if(!window.$&&HOST&&HOST.getJquery){var hj=HOST.getJquery();if(hj){window.jQuery=hj;window.$=hj;}}}catch(e){}
 try{var PL=window.parent;if(!window._&&PL&&PL._){window._=PL._;}}catch(e){}
+try{if(!window._&&HOST&&HOST.getLodash){var hl=HOST.getLodash();if(hl)window._=hl;}}catch(e){}
 try{if(!window.$){var jr=hostCall('__sdJquery',[]);if(jr.ok&&jr.v){window.jQuery=jr.v;window.$=jr.v;}}}catch(e){}
 try{if(!window._){var lr=hostCall('__sdLodash',[]);if(lr.ok&&lr.v){window._=lr.v;}}}catch(e){}
 var evStops=[];
@@ -569,6 +572,19 @@ if(FLAGS.unlockHeight){try{var runUnlock=function(){try{window.requestAnimationF
 window.SillyTavern={getContext:function(){var r=hostCall('__stContext',[]);if(r.ok&&r.v)return r.v;var S=live();return {name1:S.charName||"",name2:S.userName||"",chat:msgs().map(function(m){return {name:m.name,is_user:m.role==="user",is_system:m.role==="system",mes:m.message};})};}};
 })();`;
   return '<script>' + shim + '<\/script>';
+}
+
+/* 把宿主桥接挂到酒馆页面 window 上：srcdoc iframe 导航会重置它自己的 window 属性，
+   但 parent（酒馆页面）上的对象一直都在，shim 里直接从这里取 __sdCall / 当前状态 / jQuery / lodash */
+function publishHostBridge() {
+  try {
+    hostWin.__ST_STATUS_DOCK_HOST__ = {
+      call: callHostApi,
+      getState: function () { return dockState.liveState || null; },
+      getJquery: function () { try { return hostWin.jQuery || hostWin.$ || null; } catch (e) { return null; } },
+      getLodash: function () { try { const lo = hostGlobal('_'); if (lo) return lo; } catch (e) {} try { return hostWin._ || null; } catch (e) { return null; } },
+    };
+  } catch (e) {}
 }
 
 let callBridgeInstalled = false;
