@@ -500,8 +500,20 @@ function fitFrame(frame, item) {
 }
 
 function watchFrameResize(frame, item) {
-  // 高度由全局轻量轮询（fitTimer）负责：比 ResizeObserver 更稳，不会触发 loop 警告
   fitFrame(frame, item);
+  // 同源 iframe：用 ResizeObserver 盯住内容高度，脚本异步渲染/展开折叠后立刻贴合高度，不用等轮询
+  try {
+    const d = frame.contentDocument;
+    const target = d && (d.body || d.documentElement);
+    if (target && typeof hostWin.ResizeObserver === 'function') {
+      if (item.ro) { try { item.ro.disconnect(); } catch (e) {} }
+      const ro = new hostWin.ResizeObserver(() => {
+        if (item.frame === frame) fitFrame(frame, item);
+      });
+      ro.observe(target);
+      item.ro = ro;
+    }
+  } catch (e) {}
 }
 
 function createFrame(item, doc, isSwap) {
@@ -516,12 +528,14 @@ function createFrame(item, doc, isSwap) {
     frame.style.visibility = 'hidden';
   }
   let done = false;
-  frame.addEventListener('load', () => {
-    bindFrameApi(frame);
+  const finish = () => {
     if (done) return;
+    if (!frame.parentNode) return;
     done = true;
-    fitFrame(frame, item);
+    try { bindFrameApi(frame); } catch (e) {}
     if (isSwap) {
+      // 先按新内容量好高度再交换：旧内容一直留到新内容首屏就绪，交换瞬间不闪、不跳高度
+      fitFrame(frame, item);
       const old = item.frame;
       item.frame = frame;
       frame.style.position = '';
@@ -534,15 +548,36 @@ function createFrame(item, doc, isSwap) {
       }
     } else {
       item.frame = frame;
+      fitFrame(frame, item);
     }
     watchFrameResize(frame, item);
     later(() => {
-      if (dockState.items[item.name] === item) fitFrame(frame, item);
+      if (dockState.items[item.name] === item && item.frame === frame) fitFrame(frame, item);
     }, 450);
-  });
+  };
+  frame.addEventListener('load', finish);
   item.wrap.appendChild(frame);
   bindFrameApi(frame);
   frame.srcdoc = doc;
+  // srcdoc 的 load 要等图片/字体等子资源全部加载完才触发；DOMContentLoaded 一完成（DOM 就绪、同步脚本已跑）
+  // 就等一帧交换，切 swipe 时几乎立刻换成新状态栏
+  try {
+    const cw = frame.contentWindow;
+    if (cw) cw.addEventListener('DOMContentLoaded', () => { hostWin.requestAnimationFrame(finish); });
+  } catch (e) {}
+  let tries = 0;
+  const poll = () => {
+    if (done) return;
+    try {
+      const d = frame.contentDocument;
+      if (d && (d.readyState === 'interactive' || d.readyState === 'complete')) {
+        hostWin.requestAnimationFrame(finish);
+        return;
+      }
+    } catch (e) {}
+    if (++tries < 60) hostWin.setTimeout(poll, 16);
+  };
+  hostWin.setTimeout(poll, 16);
 }
 
 function removeItem(name) {
@@ -746,7 +781,7 @@ function openDock() {
       console.warn('[ST-StatusDock] 渲染状态栏失败', e);
     }
   };
-  if (hasItems) later(doRender, 280);
+  if (hasItems) later(doRender, 16);
   else later(doRender, 20);
 }
 
@@ -838,13 +873,15 @@ function unhookTavernEvents() {
 function initDock() {
   if (dockState.inited) return;
   dockState.inited = true;
-  const refresh = () => scheduleDockRefresh(450);
-  hookTavernEvent('MESSAGE_RECEIVED', refresh);
-  hookTavernEvent('MESSAGE_EDITED', refresh);
-  hookTavernEvent('MESSAGE_UPDATED', refresh);
-  hookTavernEvent('MESSAGE_SWIPED', refresh);
-  hookTavernEvent('MESSAGE_DELETED', refresh);
-  hookTavernEvent('mag_variable_update_ended', refresh);
+  // 切 swipe / 编辑 / 删除要立刻跟手（下一帧就换）；生成结束、变量更新稍等一下让数据落盘
+  const refreshFast = () => scheduleDockRefresh(30);
+  const refreshSoft = () => scheduleDockRefresh(120);
+  hookTavernEvent('MESSAGE_RECEIVED', refreshSoft);
+  hookTavernEvent('MESSAGE_EDITED', refreshFast);
+  hookTavernEvent('MESSAGE_UPDATED', refreshFast);
+  hookTavernEvent('MESSAGE_SWIPED', refreshFast);
+  hookTavernEvent('MESSAGE_DELETED', refreshFast);
+  hookTavernEvent('mag_variable_update_ended', refreshSoft);
 }
 
 function applyDockSetting() {

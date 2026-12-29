@@ -145,7 +145,7 @@ function writeModifiedCards(obj) {
 /* 消息楼层变量里由 MVU 等变量框架维护的键：它们必须来自「当前楼层 + 当前 swipe」的消息变量，
    聊天变量里可能残留着别的 swipe（上一次被解析/更新的那条）镜像过来的旧值，不能拿来用 */
 const MVU_MIRROR_KEYS = ['stat_data', 'display_data', 'delta_data', 'schema', 'initialized_lorebooks'];
-const SNAP_VAR_FLOORS = 8;
+const SNAP_VAR_FLOORS = 4;
 
 function hasVars(o) {
   if (!o || typeof o !== 'object') return false;
