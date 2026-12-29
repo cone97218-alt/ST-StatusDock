@@ -804,24 +804,18 @@ function renderDockCore() {
   const dockFlags = { expandAll: !!settings.expandAll, unlockHeight: !!settings.unlockHeight };
   const flagsKey = (dockFlags.expandAll ? 'e' : '') + (dockFlags.unlockHeight ? 'h' : '');
 
-  // 先算出所有来源的 HTML：当前 swipe 没有命中占位符的来源直接不显示（不出提示、不占位）
-  const collectVisible = (snap) => {
+  // 先只做轻量命中检测：当前 swipe 没命中的来源不显示；非当前标签页不生成 HTML（切过去时再生成）
+  const collectMatched = (snap) => {
     const list = [];
     selected.forEach((cand) => {
-      let html = '';
-      try {
-        html = renderSourceHtml(cand, snap);
-      } catch (e) {
-        html = '';
-      }
-      if (html) list.push({ cand: cand, html: html });
+      if (sourceHasMatch(cand, snap)) list.push(cand);
     });
     return list;
   };
-  let visible = collectVisible(snapshot);
+  let matched = collectMatched(snapshot);
   let floorFallback = false;
   // 最新这一楼没有状态栏（正在生成 / 普通回复）：回退去找最近一楼有状态栏的，把那一楼的状态栏显示出来
-  if (!visible.length) {
+  if (!matched.length) {
     let minFloor = 0;
     try { if (snapshot.messages && snapshot.messages.length) minFloor = snapshot.messages[0].message_id; } catch (e) {}
     const from = Math.max(minFloor, Number(snapshot.currentId || 0) - 14);
@@ -829,10 +823,10 @@ function renderDockCore() {
       const fs = makeFloorSnapshot(snapshot, fid);
       if (!fs) continue;
       if (!fs.raw) continue;
-      const v2 = collectVisible(fs);
-      if (v2.length) {
+      const m2 = collectMatched(fs);
+      if (m2.length) {
         snapshot = fs;
-        visible = v2;
+        matched = m2;
         floorFallback = true;
         break;
       }
@@ -840,21 +834,38 @@ function renderDockCore() {
   }
   dockState.liveState = snapshot;
   const snapSig = computeSnapSig(snapshot);
-  const visibleNames = visible.map((v) => v.cand.name);
+  const matchedNames = matched.map((c) => c.name);
+  if (dockState.active && matchedNames.indexOf(dockState.active) < 0) dockState.active = '';
+  if (!dockState.active && matchedNames.length) dockState.active = matchedNames[0];
+  // 只给当前标签页生成 HTML；万一模板展开后为空，换下一个命中来源
+  let activeCand = null;
+  let activeHtml = '';
+  let idx = 0;
+  while (idx < matched.length) {
+    const c = matched[idx];
+    if (c.name !== dockState.active) { idx++; continue; }
+    let h = '';
+    try { h = renderSourceHtml(c, snapshot); } catch (e) { h = ''; }
+    if (h) { activeCand = c; activeHtml = h; break; }
+    matched = matched.slice(0, idx).concat(matched.slice(idx + 1));
+    dockState.active = matched.length ? matched[0].name : '';
+    idx = 0;
+  }
+  if (matched.length && !activeCand) dockState.active = '';
+  const visibleNames = matched.map((c) => c.name);
   Object.keys(dockState.items).forEach((n) => {
     if (visibleNames.indexOf(n) < 0) removeItem(n);
   });
-  if (dockState.active && visibleNames.indexOf(dockState.active) < 0) dockState.active = '';
-  if (!dockState.active && visibleNames.length) dockState.active = visibleNames[0];
   syncTabs(visibleNames);
   // 当前 swipe 没有任何可显示的状态栏：不要留着空的透明面板/遮罩挡住酒馆，直接收起
-  if (!visible.length) {
+  if (!matched.length) {
     setFloorNote('');
     if (dockState.open) closeDock();
     return;
   }
   setFloorNote(floorFallback ? ('当前楼暂无状态栏 · 显示第 ' + (Number(snapshot.currentId || 0) + 1) + ' 楼') : '');
 
+  const visible = activeCand ? [{ cand: activeCand, html: activeHtml }] : [];
   visible.forEach((v) => {
     const cand = v.cand;
     const html = v.html;

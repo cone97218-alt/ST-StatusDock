@@ -303,6 +303,61 @@ function expandReplace(tpl, match) {
   });
 }
 
+/* 把模板按 $ 引用预编译成片段数组（每个模板只编译一次），每次命中只需拼接，不用对几十 KB 模板反复跑正则 */
+function getCompiledTemplate(cand, tpl) {
+  let c = cand.__sdComp;
+  if (c && c.tpl === tpl) return c;
+  const re = /\$(?:\$|&|`|'|\d{1,2})/g;
+  const parts = [];
+  let last = 0;
+  let m;
+  while ((m = re.exec(tpl))) {
+    if (m.index > last) parts.push(tpl.slice(last, m.index));
+    parts.push({ k: m[1] });
+    last = m.index + m[0].length;
+  }
+  if (last < tpl.length) parts.push(tpl.slice(last));
+  c = { tpl: tpl, parts: parts, hasCap: parts.some((p) => typeof p !== 'string') };
+  cand.__sdComp = c;
+  return c;
+}
+
+function expandCompiled(parts, match) {
+  let out = '';
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (typeof p === 'string') { out += p; continue; }
+    const k = p.k;
+    if (k === '$') out += '$';
+    else if (k === '&') out += (match[0] != null ? match[0] : '');
+    else if (k === '`') out += String(match.input || '').slice(0, match.index);
+    else if (k === "'") out += String(match.input || '').slice(match.index + match[0].length);
+    else {
+      const idx = parseInt(k, 10);
+      out += (idx >= 1 && idx < match.length && match[idx] != null) ? match[idx] : '';
+    }
+  }
+  return out;
+}
+
+/* 轻量命中检测：只判断当前 swipe 正文有没有命中 find_regex（用于非当前标签页的来源显隐，不生成 HTML） */
+function sourceHasMatch(cand, snapshot) {
+  const raw = String(snapshot.raw || '');
+  let re = cand.__sdRe;
+  if (re === undefined) {
+    const r = parseFindRegex(cand.find);
+    re = r ? new RegExp(r.source, r.flags.replace(/g/g, '')) : null;
+    cand.__sdRe = re;
+  }
+  if (!re) return false;
+  if (cand.__sdMatchKey === raw) return cand.__sdMatchVal;
+  let ok = false;
+  try { ok = re.test(raw); } catch (e) { ok = false; }
+  cand.__sdMatchKey = raw;
+  cand.__sdMatchVal = ok;
+  return ok;
+}
+
 /* 有些状态栏模板外面包着 markdown 代码围栏（--- + ```html ... ```），进 iframe 前要剥掉，
    否则围栏和分隔线会当成正文文字显示在状态栏上方 */
 function unwrapStatusHtml(html) {
@@ -328,13 +383,13 @@ function renderSourceHtml(cand, snapshot) {
   const last = cand.__sdLast;
   if (!re) { cand.__sdLast = { key: '', html: '', dynamic: false }; return ''; }
   const tpl = String(cand.replace || '');
-  const hasCap = /\$(?:\$|&|`|'|\d{1,2})/.test(tpl);
+  const comp = getCompiledTemplate(cand, tpl);
+  const hasCap = comp.hasCap;
   const names = String(snapshot.charName || '') + '\u0001' + String(snapshot.userName || '');
   const flags = re.flags.indexOf('g') >= 0 ? re.flags : re.flags + 'g';
   let out = '';
   let key;
   if (!hasCap) {
-    // 纯模板（没有 $ 展开）：只看当前 swipe 有没有命中，命中就整份用模板，不用对几十 KB 字符串做替换
     let m = null;
     try { m = new RegExp(re.source, flags).exec(raw); } catch (e) {}
     key = names + '\u0001' + (m ? '1' : '0');
@@ -349,8 +404,8 @@ function renderSourceHtml(cand, snapshot) {
       let m;
       let guard = 0;
       while ((m = gre.exec(raw)) && guard++ < 30) {
-        if (m[0] === '') { parts.push(expandReplace(tpl, m)); break; }
-        parts.push(expandReplace(tpl, m));
+        if (m[0] === '') { parts.push(expandCompiled(comp.parts, m)); break; }
+        parts.push(expandCompiled(comp.parts, m));
       }
       if (parts.length) out = parts.join('\n');
     } catch (e) {}

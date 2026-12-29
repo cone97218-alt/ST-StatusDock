@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.18 | 通用状态栏侧边栏 | built 2026-12-29T19:00:43.008Z */
+/*! ST-StatusDock v0.10.19 | 通用状态栏侧边栏 | built 2026-12-29T19:08:46.755Z */
 (function () {
 'use strict';
-const VERSION = "0.10.18";
+const VERSION = "0.10.19";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -1129,6 +1129,61 @@ function expandReplace(tpl, match) {
   });
 }
 
+/* 把模板按 $ 引用预编译成片段数组（每个模板只编译一次），每次命中只需拼接，不用对几十 KB 模板反复跑正则 */
+function getCompiledTemplate(cand, tpl) {
+  let c = cand.__sdComp;
+  if (c && c.tpl === tpl) return c;
+  const re = /\$(?:\$|&|`|'|\d{1,2})/g;
+  const parts = [];
+  let last = 0;
+  let m;
+  while ((m = re.exec(tpl))) {
+    if (m.index > last) parts.push(tpl.slice(last, m.index));
+    parts.push({ k: m[1] });
+    last = m.index + m[0].length;
+  }
+  if (last < tpl.length) parts.push(tpl.slice(last));
+  c = { tpl: tpl, parts: parts, hasCap: parts.some((p) => typeof p !== 'string') };
+  cand.__sdComp = c;
+  return c;
+}
+
+function expandCompiled(parts, match) {
+  let out = '';
+  for (let i = 0; i < parts.length; i++) {
+    const p = parts[i];
+    if (typeof p === 'string') { out += p; continue; }
+    const k = p.k;
+    if (k === '$') out += '$';
+    else if (k === '&') out += (match[0] != null ? match[0] : '');
+    else if (k === '`') out += String(match.input || '').slice(0, match.index);
+    else if (k === "'") out += String(match.input || '').slice(match.index + match[0].length);
+    else {
+      const idx = parseInt(k, 10);
+      out += (idx >= 1 && idx < match.length && match[idx] != null) ? match[idx] : '';
+    }
+  }
+  return out;
+}
+
+/* 轻量命中检测：只判断当前 swipe 正文有没有命中 find_regex（用于非当前标签页的来源显隐，不生成 HTML） */
+function sourceHasMatch(cand, snapshot) {
+  const raw = String(snapshot.raw || '');
+  let re = cand.__sdRe;
+  if (re === undefined) {
+    const r = parseFindRegex(cand.find);
+    re = r ? new RegExp(r.source, r.flags.replace(/g/g, '')) : null;
+    cand.__sdRe = re;
+  }
+  if (!re) return false;
+  if (cand.__sdMatchKey === raw) return cand.__sdMatchVal;
+  let ok = false;
+  try { ok = re.test(raw); } catch (e) { ok = false; }
+  cand.__sdMatchKey = raw;
+  cand.__sdMatchVal = ok;
+  return ok;
+}
+
 /* 有些状态栏模板外面包着 markdown 代码围栏（--- + ```html ... ```），进 iframe 前要剥掉，
    否则围栏和分隔线会当成正文文字显示在状态栏上方 */
 function unwrapStatusHtml(html) {
@@ -1154,13 +1209,13 @@ function renderSourceHtml(cand, snapshot) {
   const last = cand.__sdLast;
   if (!re) { cand.__sdLast = { key: '', html: '', dynamic: false }; return ''; }
   const tpl = String(cand.replace || '');
-  const hasCap = /\$(?:\$|&|`|'|\d{1,2})/.test(tpl);
+  const comp = getCompiledTemplate(cand, tpl);
+  const hasCap = comp.hasCap;
   const names = String(snapshot.charName || '') + '\u0001' + String(snapshot.userName || '');
   const flags = re.flags.indexOf('g') >= 0 ? re.flags : re.flags + 'g';
   let out = '';
   let key;
   if (!hasCap) {
-    // 纯模板（没有 $ 展开）：只看当前 swipe 有没有命中，命中就整份用模板，不用对几十 KB 字符串做替换
     let m = null;
     try { m = new RegExp(re.source, flags).exec(raw); } catch (e) {}
     key = names + '\u0001' + (m ? '1' : '0');
@@ -1175,8 +1230,8 @@ function renderSourceHtml(cand, snapshot) {
       let m;
       let guard = 0;
       while ((m = gre.exec(raw)) && guard++ < 30) {
-        if (m[0] === '') { parts.push(expandReplace(tpl, m)); break; }
-        parts.push(expandReplace(tpl, m));
+        if (m[0] === '') { parts.push(expandCompiled(comp.parts, m)); break; }
+        parts.push(expandCompiled(comp.parts, m));
       }
       if (parts.length) out = parts.join('\n');
     } catch (e) {}
@@ -2978,24 +3033,18 @@ function renderDockCore() {
   const dockFlags = { expandAll: !!settings.expandAll, unlockHeight: !!settings.unlockHeight };
   const flagsKey = (dockFlags.expandAll ? 'e' : '') + (dockFlags.unlockHeight ? 'h' : '');
 
-  // 先算出所有来源的 HTML：当前 swipe 没有命中占位符的来源直接不显示（不出提示、不占位）
-  const collectVisible = (snap) => {
+  // 先只做轻量命中检测：当前 swipe 没命中的来源不显示；非当前标签页不生成 HTML（切过去时再生成）
+  const collectMatched = (snap) => {
     const list = [];
     selected.forEach((cand) => {
-      let html = '';
-      try {
-        html = renderSourceHtml(cand, snap);
-      } catch (e) {
-        html = '';
-      }
-      if (html) list.push({ cand: cand, html: html });
+      if (sourceHasMatch(cand, snap)) list.push(cand);
     });
     return list;
   };
-  let visible = collectVisible(snapshot);
+  let matched = collectMatched(snapshot);
   let floorFallback = false;
   // 最新这一楼没有状态栏（正在生成 / 普通回复）：回退去找最近一楼有状态栏的，把那一楼的状态栏显示出来
-  if (!visible.length) {
+  if (!matched.length) {
     let minFloor = 0;
     try { if (snapshot.messages && snapshot.messages.length) minFloor = snapshot.messages[0].message_id; } catch (e) {}
     const from = Math.max(minFloor, Number(snapshot.currentId || 0) - 14);
@@ -3003,10 +3052,10 @@ function renderDockCore() {
       const fs = makeFloorSnapshot(snapshot, fid);
       if (!fs) continue;
       if (!fs.raw) continue;
-      const v2 = collectVisible(fs);
-      if (v2.length) {
+      const m2 = collectMatched(fs);
+      if (m2.length) {
         snapshot = fs;
-        visible = v2;
+        matched = m2;
         floorFallback = true;
         break;
       }
@@ -3014,21 +3063,38 @@ function renderDockCore() {
   }
   dockState.liveState = snapshot;
   const snapSig = computeSnapSig(snapshot);
-  const visibleNames = visible.map((v) => v.cand.name);
+  const matchedNames = matched.map((c) => c.name);
+  if (dockState.active && matchedNames.indexOf(dockState.active) < 0) dockState.active = '';
+  if (!dockState.active && matchedNames.length) dockState.active = matchedNames[0];
+  // 只给当前标签页生成 HTML；万一模板展开后为空，换下一个命中来源
+  let activeCand = null;
+  let activeHtml = '';
+  let idx = 0;
+  while (idx < matched.length) {
+    const c = matched[idx];
+    if (c.name !== dockState.active) { idx++; continue; }
+    let h = '';
+    try { h = renderSourceHtml(c, snapshot); } catch (e) { h = ''; }
+    if (h) { activeCand = c; activeHtml = h; break; }
+    matched = matched.slice(0, idx).concat(matched.slice(idx + 1));
+    dockState.active = matched.length ? matched[0].name : '';
+    idx = 0;
+  }
+  if (matched.length && !activeCand) dockState.active = '';
+  const visibleNames = matched.map((c) => c.name);
   Object.keys(dockState.items).forEach((n) => {
     if (visibleNames.indexOf(n) < 0) removeItem(n);
   });
-  if (dockState.active && visibleNames.indexOf(dockState.active) < 0) dockState.active = '';
-  if (!dockState.active && visibleNames.length) dockState.active = visibleNames[0];
   syncTabs(visibleNames);
   // 当前 swipe 没有任何可显示的状态栏：不要留着空的透明面板/遮罩挡住酒馆，直接收起
-  if (!visible.length) {
+  if (!matched.length) {
     setFloorNote('');
     if (dockState.open) closeDock();
     return;
   }
   setFloorNote(floorFallback ? ('当前楼暂无状态栏 · 显示第 ' + (Number(snapshot.currentId || 0) + 1) + ' 楼') : '');
 
+  const visible = activeCand ? [{ cand: activeCand, html: activeHtml }] : [];
   visible.forEach((v) => {
     const cand = v.cand;
     const html = v.html;
