@@ -418,6 +418,9 @@ function renderSourceHtml(cand, snapshot) {
     cand.__sdLast = { key: key, html: '', dynamic: false };
     return '';
   }
+  // 模板用了捕获组（$1 / $& 等）时输出里会带上正文：把思维链 / 变量更新指令块去掉再渲染
+  // （注意只在「渲染结果」上剥，不动用于匹配的原始正文，否则会破坏本身就要匹配 <thinking> 的正则）
+  if (hasCap) { try { out = sdStripReasoning(out); } catch (e) {} }
   out = unwrapStatusHtml(out);
   if (!out) {
     cand.__sdLast = { key: key, html: '', dynamic: false };
@@ -438,8 +441,10 @@ function sdDocBaseHref() {
   try {
     const loc = hostWin.location;
     if (loc) {
+      if (loc.href) {
+        try { const U = hostWin.URL || URL; return new U('.', String(loc.href)).href; } catch (e) {}
+      }
       if (loc.origin && loc.origin !== 'null') return loc.origin + '/';
-      if (loc.href) return String(loc.href).replace(/[?#].*$/, '');
     }
   } catch (e) {}
   return '';
@@ -449,16 +454,15 @@ function buildSourceDoc(html, flags) {
   const key = html + '\u0001' + (fl.unlockHeight ? 'h' : '') + (fl.expandAll ? 'e' : '');
   let doc = sourceDocCache.get(key);
   if (doc) return doc;
-  const shim = buildBridgeShim({ expandAll: !!fl.expandAll, unlockHeight: !!fl.unlockHeight });
+  // 状态栏用到 FontAwesome 图标类名时补上同一份 CDN 样式（酒馆助手消息 iframe 本来就带，浏览器会命中缓存）；
+  // 由 shim 用 JS 异步插入 <link>，不阻塞首屏渲染与 DOMContentLoaded（CDN 慢时状态栏不会白屏等待）
+  const needFa = /\bfa-(?:solid|regular|brands|light|thin|duotone)\b/.test(String(html || ''));
+  const shim = buildBridgeShim({ expandAll: !!fl.expandAll, unlockHeight: !!fl.unlockHeight, fa: needFa });
   // 与酒馆助手消息 iframe 对齐：显式声明 <base>（相对路径图片/资源以酒馆地址为基准解析），
   // 并给 .char_avatar / .user_avatar 补上角色卡 / 人设头像背景图
   const baseHref = sdDocBaseHref();
   let headBits = '';
   if (baseHref) headBits += '<base href="' + escHtml(baseHref) + '">';
-  // 状态栏用到 FontAwesome 图标类名时补上同一份 CDN 样式（酒馆助手消息 iframe 本来就带，浏览器会命中缓存）
-  if (/\bfa-(?:solid|regular|brands|light|thin|duotone)\b/.test(String(html || ''))) {
-    headBits += '<link rel="stylesheet" href="' + FA_CSS_URL + '">';
-  }
   let baseCss = headBits + '<style>*,*::before,*::after{box-sizing:border-box;}html,body{margin:0!important;padding:0!important;background:transparent!important;}html{overflow-x:hidden!important;}body{padding:0 2px 4px!important;box-sizing:border-box!important;}';
   if (fl.unlockHeight) {
     baseCss += 'html,body{height:auto!important;min-height:0!important;max-height:none!important;}body{overflow:visible!important;}body > *{height:auto!important;min-height:0!important;max-height:none!important;overflow:visible!important;}';

@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.32 | 通用状态栏侧边栏 | built 2026-12-30T00:18:19.860Z */
+/*! ST-StatusDock v0.10.33 | 通用状态栏侧边栏 | built 2026-12-30T00:28:20.206Z */
 (function () {
 'use strict';
-const VERSION = "0.10.32";
+const VERSION = "0.10.33";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -330,7 +330,7 @@ function getCharMessagesSnapshot(currentId, latest) {
         role: m.is_user ? 'user' : (m.is_system ? 'system' : 'assistant'),
         name: String(m.name || ''),
         is_hidden: !!m.is_system,
-        message: sdStripReasoning(String(m.mes != null ? m.mes : (m.message != null ? m.message : ''))),
+        message: String(m.mes != null ? m.mes : (m.message != null ? m.message : '')),
         swipe_id: sid,
         data: {},
       };
@@ -421,11 +421,9 @@ function buildSnapshot() {
       if (got[0]) raw = String(got[0].message || '');
     } catch (e) {}
   }
-  // 状态栏正则只在「去掉思维链后的正文」上匹配/捕获：思维链在酒馆正文里是隐藏的，不该被捕获进侧边栏
-  raw = sdStripReasoning(raw);
   let swipes = [];
   try {
-    if (curMsg && Array.isArray(curMsg.swipes) && curMsg.swipes.length) swipes = curMsg.swipes.map((x) => sdStripReasoning(String(x == null ? '' : x)));
+    if (curMsg && Array.isArray(curMsg.swipes) && curMsg.swipes.length) swipes = curMsg.swipes.map((x) => String(x == null ? '' : x));
   } catch (e) { swipes = []; }
   if (!swipes.length && raw) swipes = [raw];
 
@@ -469,8 +467,8 @@ function makeFloorSnapshot(base, floorId) {
     if (!m || m.is_user || m.is_system) return null;
     const sid = Number(m.swipe_id || 0);
     const vars = messageVarsOfMessage(m, sid) || {};
-    const raw = sdStripReasoning(String(m.mes != null ? m.mes : ''));
-    const swipes = Array.isArray(m.swipes) && m.swipes.length ? m.swipes.map((x) => sdStripReasoning(String(x == null ? '' : x))) : [raw];
+    const raw = String(m.mes != null ? m.mes : '');
+    const swipes = Array.isArray(m.swipes) && m.swipes.length ? m.swipes.map((x) => String(x == null ? '' : x)) : [raw];
     const all = composeAllVariables(base.globals, base.chat, chatArr, floorId, sid);
     const messages = base.messages.map((x) => {
       if (x.message_id !== floorId) return x;
@@ -804,13 +802,11 @@ function sdNotifyFrames(key) {
 
 /* ---- 宿主事件转发：状态栏在面板里 eventOn 监听了某个事件名时，宿主把同名事件转发进变化日志，
    面板拉到后在本地事件表里派发（与酒馆页面里状态栏 iframe 收到的事件一致；同名事件只向宿主订阅一次） ---- */
-const sdWatchedEvents = Object.create(null); // name -> { fn, count }
+const sdWatchedEvents = Object.create(null); // name -> true（同名事件只订阅一次，幂等）
 const SD_FORWARD_SKIP = { mag_variable_update_ended: 1, mag_before_message_update: 1, mag_variable_updated: 1 };
 function sdWatchHostEvent(name) {
   name = String(name || '');
-  if (!name || SD_FORWARD_SKIP[name]) return;
-  const rec0 = sdWatchedEvents[name];
-  if (rec0) { rec0.count++; return; }
+  if (!name || sdWatchedEvents[name] || SD_FORWARD_SKIP[name]) return;
   if (typeof eventOn !== 'function') return;
   const fn = function () {
     const args = [];
@@ -823,18 +819,11 @@ function sdWatchHostEvent(name) {
   };
   try {
     eventOn(name, fn);
-    sdWatchedEvents[name] = { fn: fn, count: 1 };
+    sdWatchedEvents[name] = true;
   } catch (e) {}
 }
-function sdUnwatchHostEvent(name) {
-  name = String(name || '');
-  const rec = sdWatchedEvents[name];
-  if (!rec) return;
-  rec.count--;
-  if (rec.count > 0) return;
-  delete sdWatchedEvents[name];
-  try { if (typeof eventRemoveListener === 'function') eventRemoveListener(name, rec.fn); } catch (e) {}
-}
+/* 保留接口：宿主事件订阅是一次性的（面板重建/销毁不影响，新面板照常能收到） */
+function sdUnwatchHostEvent() {}
 
 /* ---- 头像路径：与酒馆助手消息 iframe 的 .char_avatar / .user_avatar 类名和 getCharAvatarPath() 对齐 ---- */
 function sdAvatarPath(kind, arg) {
@@ -1140,6 +1129,8 @@ try{var PL=window.parent;if(!window._&&PL&&PL._){window._=PL._;}}catch(e){}
 try{if(!window._&&HOST&&HOST.getLodash){var hl=HOST.getLodash();if(hl)window._=hl;}}catch(e){}
 try{if(!window.$){var jr=hostCall('__sdJquery',[]);if(jr.ok&&jr.v){window.jQuery=jr.v;window.$=jr.v;}}}catch(e){}
 try{if(!window._){var lr=hostCall('__sdLodash',[]);if(lr.ok&&lr.v){window._=lr.v;}}}catch(e){}
+// 状态栏用到 FontAwesome 图标类名时异步补上同一份 CDN 样式（酒馆助手消息 iframe 本来就带）；JS 插入不阻塞渲染
+if(FLAGS.fa){try{var faLk=document.createElement('link');faLk.rel='stylesheet';faLk.href='https://testingcf.jsdelivr.net/npm/@fortawesome/fontawesome-free/css/all.min.css';var faHd=document.head||document.documentElement;if(faHd)faHd.appendChild(faLk);}catch(e){}}
 // ================= 事件（面板内本地派发 + 宿主事件转发） =================
 // 状态栏 iframe 里 eventOn 登记的监听放在本 iframe 自己的事件表里：
 //   · 面板收到变量日志（宿主/MVU 改了变量）后在本地派发 mag_variable_update_ended / mag_variable_updated /
@@ -1148,12 +1139,13 @@ try{if(!window._){var lr=hostCall('__sdLodash',[]);if(lr.ok&&lr.v){window._=lr.v
 //   · 状态栏监听了别的酒馆事件（MESSAGE_RECEIVED / MESSAGE_UPDATED / GENERATION_ENDED / 卡片自定义事件……）时，
 //     通知宿主把同名事件转发进变化日志（每个事件名只订阅一次），面板拉到后照常在本地派发。
 var evMap={};
-var evWatched={};
-function evWatch(t){if(!t||evWatched[t])return;evWatched[t]=1;try{hostCall('__sdWatchEvent',[t]);}catch(e){}}
+var evWanted={};
+var evConfirmed={};
+function evWatch(t){if(!t||evWanted[t])return;evWanted[t]=1;try{var wr=hostCall('__sdWatchEvent',[t]);if(wr&&wr.ok)evConfirmed[t]=1;}catch(e){}}
 function evAdd(t,l,once){var rec={t:t,l:l,once:!!once,stop:function(){evRemove(t,l);}};var arr=evMap[t];if(!arr){arr=[];evMap[t]=arr;}arr.push(rec);return rec;}
 function evRemove(t,l){var arr=evMap[t];if(!arr)return;for(var i=0;i<arr.length;i++){if(arr[i].l===l){arr.splice(i,1);break;}}}
 function evDispatch(t,args){var arr=evMap[t];if(!arr||!arr.length)return;var copy=arr.slice();for(var i=0;i<copy.length;i++){var rec=copy[i];if(rec.once)evRemove(t,rec.l);try{rec.l.apply(window,args||[]);}catch(e){try{console.error('[ST-StatusDock] 状态栏事件监听出错',t,e);}catch(e2){}}}}
-function stopEvents(){evMap={};var ks=Object.keys(evWatched);for(var i=0;i<ks.length;i++){try{hostCall('__sdUnwatchEvent',[ks[i]]);}catch(e){}}evWatched={};}
+function stopEvents(){evMap={};evWanted={};evConfirmed={};}
 window.addEventListener('pagehide',stopEvents);
 window.__sdStopEvents=stopEvents;
 window.tavern_events=${tavernEvents};
@@ -1340,6 +1332,7 @@ try{var v2=window.getVariables({type:t});evDispatch('mag_variable_update_ended',
 function sdPull(){
 if(sdRefreshing)return;sdRefreshing=true;
 try{
+var wk=Object.keys(evWanted);for(var wi=0;wi<wk.length;wi++){if(!evConfirmed[wk[wi]]){try{var wr2=hostCall('__sdWatchEvent',[wk[wi]]);if(wr2&&wr2.ok)evConfirmed[wk[wi]]=1;}catch(e0){}}}
 var r=hostCall('__sdPoll',[sdLiveSeq]);
 if(r.ok&&r.v&&typeof r.v==='object'){var res=r.v;
 if(typeof res.seq==='number'&&res.seq>=sdLiveSeq){
@@ -2118,6 +2111,9 @@ function renderSourceHtml(cand, snapshot) {
     cand.__sdLast = { key: key, html: '', dynamic: false };
     return '';
   }
+  // 模板用了捕获组（$1 / $& 等）时输出里会带上正文：把思维链 / 变量更新指令块去掉再渲染
+  // （注意只在「渲染结果」上剥，不动用于匹配的原始正文，否则会破坏本身就要匹配 <thinking> 的正则）
+  if (hasCap) { try { out = sdStripReasoning(out); } catch (e) {} }
   out = unwrapStatusHtml(out);
   if (!out) {
     cand.__sdLast = { key: key, html: '', dynamic: false };
@@ -2138,8 +2134,10 @@ function sdDocBaseHref() {
   try {
     const loc = hostWin.location;
     if (loc) {
+      if (loc.href) {
+        try { const U = hostWin.URL || URL; return new U('.', String(loc.href)).href; } catch (e) {}
+      }
       if (loc.origin && loc.origin !== 'null') return loc.origin + '/';
-      if (loc.href) return String(loc.href).replace(/[?#].*$/, '');
     }
   } catch (e) {}
   return '';
@@ -2149,16 +2147,15 @@ function buildSourceDoc(html, flags) {
   const key = html + '\u0001' + (fl.unlockHeight ? 'h' : '') + (fl.expandAll ? 'e' : '');
   let doc = sourceDocCache.get(key);
   if (doc) return doc;
-  const shim = buildBridgeShim({ expandAll: !!fl.expandAll, unlockHeight: !!fl.unlockHeight });
+  // 状态栏用到 FontAwesome 图标类名时补上同一份 CDN 样式（酒馆助手消息 iframe 本来就带，浏览器会命中缓存）；
+  // 由 shim 用 JS 异步插入 <link>，不阻塞首屏渲染与 DOMContentLoaded（CDN 慢时状态栏不会白屏等待）
+  const needFa = /\bfa-(?:solid|regular|brands|light|thin|duotone)\b/.test(String(html || ''));
+  const shim = buildBridgeShim({ expandAll: !!fl.expandAll, unlockHeight: !!fl.unlockHeight, fa: needFa });
   // 与酒馆助手消息 iframe 对齐：显式声明 <base>（相对路径图片/资源以酒馆地址为基准解析），
   // 并给 .char_avatar / .user_avatar 补上角色卡 / 人设头像背景图
   const baseHref = sdDocBaseHref();
   let headBits = '';
   if (baseHref) headBits += '<base href="' + escHtml(baseHref) + '">';
-  // 状态栏用到 FontAwesome 图标类名时补上同一份 CDN 样式（酒馆助手消息 iframe 本来就带，浏览器会命中缓存）
-  if (/\bfa-(?:solid|regular|brands|light|thin|duotone)\b/.test(String(html || ''))) {
-    headBits += '<link rel="stylesheet" href="' + FA_CSS_URL + '">';
-  }
   let baseCss = headBits + '<style>*,*::before,*::after{box-sizing:border-box;}html,body{margin:0!important;padding:0!important;background:transparent!important;}html{overflow-x:hidden!important;}body{padding:0 2px 4px!important;box-sizing:border-box!important;}';
   if (fl.unlockHeight) {
     baseCss += 'html,body{height:auto!important;min-height:0!important;max-height:none!important;}body{overflow:visible!important;}body > *{height:auto!important;min-height:0!important;max-height:none!important;overflow:visible!important;}';
