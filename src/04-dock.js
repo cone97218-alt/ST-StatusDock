@@ -720,9 +720,11 @@ function computeSnapSig(snapshot) {
   } catch (e) { return ''; }
 }
 
-/* 面板打开期间低频检查「最新楼视图」是否变化（正文 / 变量 / 楼层号 / 聊天变量）：
+/* 面板打开期间低频检查「正在显示的那一楼」是否变化（正文 / 变量 / 楼层号 / 聊天变量）：
    别的脚本写变量没发事件、MVU 稍后才把状态栏占位符补进正文、楼层被删……都能在 700ms 内自愈。
-   签名始终取「最新楼」的快照（不是回退显示的旧楼）：最新楼一旦出现状态栏 / 变量更新就会立刻切回去 */
+   签名取的是「实际显示的那一楼」：最新楼正在流式输出、而面板回退显示的是往前某一楼时，
+   最新楼正文每个 token 变化都不改变签名，不会把已显示的状态栏一遍遍重建（整块界面不停刷新）；
+   最新楼一旦出现状态栏 / 变量更新，它就成了显示楼层，签名随之变化，轮询立刻把面板切回最新楼 */
 function startVarWatch() {
   if (dockState.varTimer || disposed) return;
   try {
@@ -746,11 +748,15 @@ function startVarWatch() {
         try { if (sdSyncAll()) sdNotifyFrames(''); } catch (e) {}
         try { snap = buildSnapshot(); } catch (e) { return; }
         if (!snap || !isFinite(Number(snap.currentId)) || Number(snap.currentId) < 0) return;
-        const sig = computeSnapSig(snap);
+        let picked = null;
+        try { picked = pickDisplaySnapshot(snap); } catch (e) { picked = null; }
+        const disp = picked && picked.snapshot ? picked.snapshot : snap;
+        const sig = computeSnapSig(disp);
         if (!sig) return;
         if (sig !== dockState.watchSig) {
           dockState.watchSig = sig;
-          dockState.forceRebuild = true;
+          // 不设 forceRebuild：renderDockCore 会按「显示楼层快照签名 / HTML」自行判断是否需要重建 iframe，
+          // 只是最新楼流式正文变化时不会触发任何重建
           scheduleDockRefresh(0);
         }
       } catch (e) {}
@@ -872,6 +878,34 @@ function renderDock() {
   return withCtxMemo(renderDockCore);
 }
 
+/* 选出「当前应该显示哪一楼的快照」：最新楼命中状态栏正则就用最新楼；
+   否则（正在生成 / 普通回复）往前找最近一楼有状态栏的，回退显示那一楼的状态栏。
+   renderDockCore 与轮询（startVarWatch）共用这套判定，保证两边比较的是同一个「正在显示的楼层」 */
+function pickDisplaySnapshot(snapshot, selected) {
+  const list = selected || (settings.enabled ? selectedCandidates() : []);
+  const collect = (snap) => {
+    const out = [];
+    for (let i = 0; i < list.length; i++) {
+      if (sourceHasMatch(list[i], snap)) out.push(list[i]);
+    }
+    return out;
+  };
+  if (!snapshot) return { snapshot: snapshot, matched: [], fallback: false };
+  let matched = collect(snapshot);
+  if (matched.length) return { snapshot: snapshot, matched: matched, fallback: false };
+  let minFloor = 0;
+  try { if (snapshot.messages && snapshot.messages.length) minFloor = snapshot.messages[0].message_id; } catch (e) {}
+  const from = Math.max(minFloor, Number(snapshot.currentId || 0) - 14);
+  for (let fid = Number(snapshot.currentId || 0) - 1; fid >= from; fid--) {
+    const fs = makeFloorSnapshot(snapshot, fid);
+    if (!fs) continue;
+    if (!fs.raw) continue;
+    const m2 = collect(fs);
+    if (m2.length) return { snapshot: fs, matched: m2, fallback: true };
+  }
+  return { snapshot: snapshot, matched: [], fallback: false };
+}
+
 function renderDockCore() {
   ensureDockDom();
   // 每次都先把宿主变量同步进活对象：面板 iframe 缓存的是活对象引用，同步后它们读到的就是最新值
@@ -912,42 +946,21 @@ function renderDockCore() {
   } catch (e) {
     snapshot = {};
   }
-  // 轮询比对用的「最新楼视图签名」：必须在回退替换成旧楼之前记录，
-  // 这样最新楼之后出现占位符 / 变量更新时签名会变化，轮询才能把面板从回退的旧楼切回最新楼
-  dockState.watchSig = computeSnapSig(snapshot);
   const dockFlags = { expandAll: !!settings.expandAll, unlockHeight: !!settings.unlockHeight };
   const flagsKey = (dockFlags.expandAll ? 'e' : '') + (dockFlags.unlockHeight ? 'h' : '');
 
   // 先只做轻量命中检测：当前 swipe 没命中的来源不显示；非当前标签页不生成 HTML（切过去时再生成）
-  const collectMatched = (snap) => {
-    const list = [];
-    selected.forEach((cand) => {
-      if (sourceHasMatch(cand, snap)) list.push(cand);
-    });
-    return list;
-  };
-  let matched = collectMatched(snapshot);
-  let floorFallback = false;
-  // 最新这一楼没有状态栏（正在生成 / 普通回复）：回退去找最近一楼有状态栏的，把那一楼的状态栏显示出来
-  if (!matched.length) {
-    let minFloor = 0;
-    try { if (snapshot.messages && snapshot.messages.length) minFloor = snapshot.messages[0].message_id; } catch (e) {}
-    const from = Math.max(minFloor, Number(snapshot.currentId || 0) - 14);
-    for (let fid = Number(snapshot.currentId || 0) - 1; fid >= from; fid--) {
-      const fs = makeFloorSnapshot(snapshot, fid);
-      if (!fs) continue;
-      if (!fs.raw) continue;
-      const m2 = collectMatched(fs);
-      if (m2.length) {
-        snapshot = fs;
-        matched = m2;
-        floorFallback = true;
-        break;
-      }
-    }
-  }
+  // 最新这一楼没有状态栏（正在生成 / 普通回复）时自动回退到最近一楼有状态栏的（见 pickDisplaySnapshot）
+  const picked = pickDisplaySnapshot(snapshot, selected);
+  snapshot = picked.snapshot;
+  let matched = picked.matched;
+  const floorFallback = picked.fallback;
   dockState.liveState = snapshot;
-  const snapSig = computeSnapSig(snapshot);
+  // 轮询比对用的「正在显示的那一楼」签名：最新楼正在流式输出时正文每个 token 都在变，
+  // 但只要面板显示的是回退的旧楼、旧楼本身没变，签名就不变 → 不会每次轮询都重建 iframe；
+  // 最新楼之后出现占位符 / 变量更新时它会立刻成为显示楼层，签名随之变化，轮询就能切回最新楼
+  dockState.watchSig = computeSnapSig(snapshot);
+  const snapSig = dockState.watchSig;
   const matchedNames = matched.map((c) => c.name);
   if (dockState.active && matchedNames.indexOf(dockState.active) < 0) dockState.active = '';
   if (!dockState.active && matchedNames.length) dockState.active = matchedNames[0];
@@ -1054,7 +1067,6 @@ function refreshLiveStateNow() {
     try { if (sdSyncAll()) sdNotifyFrames(''); } catch (e) {}
     const baseSnap = buildSnapshot();
     // 记录最新楼的视图签名（这是「自己写」的变量，不触发轮询重建，卡片自己会重渲染界面）
-    dockState.watchSig = computeSnapSig(baseSnap);
     let snap = baseSnap;
     // 面板正在显示「往前某一楼」的回退状态栏时，保持那一楼的视角，不要被当前正在生成的楼层覆盖
     const fid = dockState.displayedFloorId;
@@ -1062,6 +1074,8 @@ function refreshLiveStateNow() {
       const fs = makeFloorSnapshot(snap, fid);
       if (fs) snap = fs;
     }
+    // 轮询签名记录的是「正在显示的那一楼」的签名（与 renderDockCore / startVarWatch 保持一致）
+    dockState.watchSig = computeSnapSig(snap);
     dockState.liveState = snap;
     Object.keys(dockState.items).forEach((n) => {
       const it = dockState.items[n];
