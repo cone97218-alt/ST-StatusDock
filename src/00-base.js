@@ -1186,6 +1186,10 @@ try{selfEmit[nm]={k:argsKey(args),at:Date.now()};}catch(e){}
 evDispatch(nm,args);
 try{hostCall('__sdEmitHost',[nm,args]);}catch(e){}
 return Promise.resolve();};
+// 酒馆助手消息 iframe 里常用的其它接口也挂成全局（统一经桥接转发到宿主真实 API）
+['getTavernRegexes','getScriptId','getButtonEvent','substitudeMacros','substituteParams','formatAsTavernRegexedString','getLorebookEntries','getLorebookEntry','getLorebooks','getLorebook','getWorldbook','getWorldbookNames','getCharWorldbookNames','getGlobalWorldbookNames','getChatWorldbookName','getCharLorebooks','getGlobalLorebooks','getCharacterLorebooks','getChatLorebookName','getCharacter','getCharacters','getCharacterNames','getCurrentCharacterName','getCurrentCharacterId','getPreset','getPresetNames','injectPrompts','uninjectPrompts','setChatMessage','createChatMessages','deleteChatMessages','rotateChatMessages','getLorebookSettings','setLorebookSettings','createLorebookEntries','deleteLorebookEntries','setLorebookEntries','updateLorebookEntriesWith','replaceLorebookEntries','updateWorldbookWith','replaceWorldbook','createWorldbook','deleteWorldbook','generate','generateRaw'].forEach(function(n){
+if(typeof window[n]!=='function'){window[n]=function(){var r=hostCall(n,Array.prototype.slice.call(arguments));if(r.ok)return r.v;return undefined;};}
+});
 window.getChatMessages=function(arg,opt){var hr=hostCall('getChatMessages',arguments);if(hr.ok)return hr.v;var S=live();opt=opt||{};
 var a=msgs(),total=chatLen();
 var role=opt.role||"all",hide=opt.hide_state||"all",inc=!!opt.include_swipes;
@@ -1379,6 +1383,84 @@ function publishHostBridge() {
   } catch (e) {}
 }
 
+/* ---- 面板里看到的酒馆正则 / 角色卡上下文：还原成「酒馆原本的状态」 ----
+   为了让正文里的原状态栏消失，我们可能会停用卡片的状态栏正则、再加一条「隐藏占位符」正则。
+   但状态栏脚本（跑在面板 iframe 里）可能会检查「这张卡的局部正则是否启用」，看到被我们停用就只显示
+   「请检查这张卡的局部正则是否启用」的提示。所以面板里读到的正则列表 / 角色卡正则数据要还原：
+   我们停用的原正则显示为启用，我们加的隐藏正则不出现。 */
+function sdDisabledByUsNames() {
+  try {
+    const cur = currentCharName() || '__current__';
+    const mod = readModifiedCards();
+    let names = (mod[cur] || []).slice();
+    if (!names.length) {
+      const legacy = readDisabledSet();
+      if (legacy.length) names = legacy.slice();
+    }
+    return names;
+  } catch (e) { return []; }
+}
+/* RegexScriptData[]（characters[].data.extensions.regex_scripts）形态 */
+function sdSanitizeRegexScripts(arr) {
+  if (!Array.isArray(arr)) return arr;
+  const names = sdDisabledByUsNames();
+  let changed = false;
+  const out = [];
+  for (let i = 0; i < arr.length; i++) {
+    const r = arr[i];
+    if (!r || typeof r !== 'object') continue;
+    if (isManagedRegex({ id: r.id, script_name: r.scriptName })) { changed = true; continue; }
+    if (r.disabled === true && names.indexOf(String(r.scriptName)) >= 0) {
+      out.push(Object.assign({}, r, { disabled: false }));
+      changed = true;
+    } else out.push(r);
+  }
+  return changed ? out : arr;
+}
+/* getTavernRegexes() 返回的 TavernRegex[] 形态 */
+function sdRegexesForPanel(list, opt) {
+  if (!Array.isArray(list)) return list;
+  const names = sdDisabledByUsNames();
+  let changed = false;
+  const out = [];
+  for (let i = 0; i < list.length; i++) {
+    const r = list[i];
+    if (!r || typeof r !== 'object') continue;
+    if (isManagedRegex(r)) { changed = true; continue; }
+    if (r.enabled === false && names.indexOf(String(r.script_name)) >= 0) {
+      out.push(Object.assign({}, r, { enabled: true }));
+      changed = true;
+    } else out.push(r);
+  }
+  let state = '';
+  try { state = opt && opt.enable_state ? String(opt.enable_state) : ''; } catch (e) {}
+  if (state === 'enabled' || state === 'disabled') {
+    const want = state === 'enabled';
+    return out.filter((r) => !!r.enabled === want);
+  }
+  return changed ? out : list;
+}
+function sdSanitizeContext(ctx) {
+  if (!ctx || typeof ctx !== 'object') return ctx;
+  try {
+    const chars = ctx.characters;
+    if (!Array.isArray(chars)) return ctx;
+    let changed = false;
+    const next = chars.map((ch) => {
+      if (!ch || typeof ch !== 'object') return ch;
+      const ext = ch.data && ch.data.extensions;
+      const rs = ext && ext.regex_scripts;
+      if (!Array.isArray(rs)) return ch;
+      const nr = sdSanitizeRegexScripts(rs);
+      if (nr === rs) return ch;
+      changed = true;
+      return Object.assign({}, ch, { data: Object.assign({}, ch.data, { extensions: Object.assign({}, ext, { regex_scripts: nr }) }) });
+    });
+    if (!changed) return ctx;
+    return Object.assign({}, ctx, { characters: next });
+  } catch (e) { return ctx; }
+}
+
 /* ---- callHostApi：面板 iframe 调用的桥接入口 ---- */
 function callHostApi(name, args) {
   const a = Array.prototype.slice.call(args || []);
@@ -1388,7 +1470,7 @@ function callHostApi(name, args) {
   if (name === '__sdJquery') { try { return hostWin.jQuery || hostWin.$ || null; } catch (e) { return null; } }
   if (name === '__sdLodash') { try { const lo = hostGlobal('_'); if (lo) return lo; } catch (e) {} try { return hostWin._ || null; } catch (e) { return null; } }
   if (name === '__stContext') {
-    try { return hostWin.SillyTavern.getContext(); } catch (e) { return null; }
+    try { return sdSanitizeContext(hostWin.SillyTavern.getContext()); } catch (e) { return null; }
   }
   // —— 实时变量链路 ——
   if (name === '__sdPoll') return sdLogSince(a[0]);
@@ -1444,6 +1526,21 @@ function callHostApi(name, args) {
     const live = sdGetVariablesLive(a[0] || { type: 'chat' });
     if (live && typeof live === 'object') return live;
   }
+  if (name === 'getTavernRegexes') {
+    // 面板里读到的正则列表按「酒馆原本的状态」返回（见 sdRegexesForPanel）
+    try {
+      const opt = a[0];
+      let full = null;
+      if (opt && typeof opt === 'object') {
+        const opt2 = Object.assign({}, opt);
+        if (opt2.enable_state !== undefined) delete opt2.enable_state;
+        full = hostCallDirect('getTavernRegexes', [opt2]);
+      } else {
+        full = hostCallDirect('getTavernRegexes', a);
+      }
+      return sdRegexesForPanel(full, opt);
+    } catch (e) {}
+  }
   if (SD_API_NAMES.indexOf(name) < 0) throw new Error('unsupported api: ' + name);
   let fn = hostGlobal(name);
   if (typeof fn !== 'function') {
@@ -1468,6 +1565,18 @@ function callHostApi(name, args) {
     } else {
       throw err;
     }
+  }
+  if (name === 'getCharacter' && res && typeof res === 'object') {
+    // 角色卡数据里的局部正则同样还原成「酒馆原本的状态」（见 sdSanitizeRegexScripts）
+    try {
+      const ext = res.data && res.data.extensions;
+      if (ext && Array.isArray(ext.regex_scripts)) {
+        const nr = sdSanitizeRegexScripts(ext.regex_scripts);
+        if (nr !== ext.regex_scripts) {
+          res = Object.assign({}, res, { data: Object.assign({}, res.data, { extensions: Object.assign({}, ext, { regex_scripts: nr }) }) });
+        }
+      }
+    } catch (e) {}
   }
   if (isVarWrite) {
     const o = sdNormOpt(a[a.length - 1] || { type: 'chat' });
