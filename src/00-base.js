@@ -1254,6 +1254,27 @@ try{setTimeout(function(){try{mo.disconnect();}catch(e){}},4200);}catch(e){}
 }
 }catch(e){}
 }catch(e){}}
+// 诊断：手机上看不到控制台——点面板里的按钮后如果脚本报错，或点了按钮既没提示也没弹出任何界面，用 toast 把原因提示出来
+var __sdErrs=[];
+try{window.addEventListener('error',function(e){try{__sdErrs.push(String((e&&(e.message||e.error))||'error'));if(__sdErrs.length>4)__sdErrs.shift();}catch(x){}});window.addEventListener('unhandledrejection',function(e){try{var r=e&&e.reason;__sdErrs.push('reject:'+String((r&&r.message)||r));if(__sdErrs.length>4)__sdErrs.shift();}catch(x){}});}catch(e){}
+function __sdToast(m){try{var t=(window.parent&&window.parent.toastr)||window.toastr;if(t&&t.warning)t.warning(String(m),'状态栏诊断');else if(t&&t.info)t.info(String(m),'状态栏诊断');}catch(e){}}
+try{document.addEventListener('click',function(ev){
+  try{
+    var el=ev&&ev.target;if(!el||!el.closest)return;
+    var btn=el.closest('#rw-room-key');
+    var errN=__sdErrs.length;
+    setTimeout(function(){
+      try{
+        if(__sdErrs.length>errN){__sdToast(('按钮点击后脚本报错：'+__sdErrs.slice(errN).join(' | ')).slice(0,260));return;}
+        if(!btn)return;
+        var doc=(window.frameElement&&window.frameElement.ownerDocument)||document;
+        if(doc.getElementById('rw-safehouse-modal-holder')||doc.getElementById('rw-safehouse-dialog'))return;
+        var note=(document.getElementById('rw-key-note')||{}).textContent||'';
+        __sdToast(('点了没打开：disabled='+btn.disabled+'；note='+JSON.stringify(note)+'；报错=无').slice(0,260));
+      }catch(e){}
+    },1500);
+  }catch(e){}
+},true);}catch(e){}
 function autoExpand(){try{
 function hiddenOf(el){try{return !el||el.hidden===true||(el.getClientRects&&el.getClientRects().length===0);}catch(e){return false;}}
 function nested(el){for(var p=el.parentElement;p&&p!==document.body;p=p.parentElement){if(p.__sdAutoExpanded)return true;}return false;}
