@@ -798,12 +798,15 @@ function sdNotifyFrames(key) {
 /* ---- 宿主事件转发：状态栏在面板里 eventOn 监听了某个事件名时，宿主把同名事件转发进变化日志，
    面板拉到后在本地事件表里派发（与酒馆页面里状态栏 iframe 收到的事件一致；同名事件只向宿主订阅一次） ---- */
 const sdWatchedEvents = Object.create(null); // name -> true（同名事件只订阅一次，幂等）
-const SD_FORWARD_SKIP = { mag_variable_update_ended: 1, mag_before_message_update: 1, mag_variable_updated: 1 };
+/* 最近一次「真实 MVU 变量事件」被转发的时间：MVU 自己的更新会发真实事件，变量日志那边就不用再合成一遍 */
+let sdHostMvuEvtAt = 0;
+const SD_MVU_UPDATE_EVENTS = { mag_variable_update_ended: 1, mag_before_message_update: 1, mag_variable_updated: 1, mag_variable_update_started: 1, mag_command_parsed: 1 };
 function sdWatchHostEvent(name) {
   name = String(name || '');
-  if (!name || sdWatchedEvents[name] || SD_FORWARD_SKIP[name]) return;
+  if (!name || sdWatchedEvents[name]) return;
   if (typeof eventOn !== 'function') return;
   const fn = function () {
+    if (SD_MVU_UPDATE_EVENTS[name]) sdHostMvuEvtAt = Date.now();
     const args = [];
     for (let i = 0; i < arguments.length; i++) {
       const v = arguments[i];
@@ -898,7 +901,7 @@ function sdSyncScope(key, o) {
     try { sdReplaceInPlace(ent.ref, latest); } catch (e) {}
     ent.sig = sdHashOf(latest, isMsg);
     ent.hashAt = Date.now();
-    sdLogPush({ type: 'var', key: key, opt: ent.opt, reason: 'swap', before: before });
+    sdLogPush({ type: 'var', key: key, opt: ent.opt, reason: 'swap', before: before, quiet: (Date.now() - sdHostMvuEvtAt) < 2500 });
     return ent;
   }
   const now = Date.now();
@@ -911,7 +914,7 @@ function sdSyncScope(key, o) {
     const before = sdLogSnapshot(ent.ref);
     try { sdReplaceInPlace(ent.ref, latest); } catch (e) {}
     ent.sig = sig;
-    sdLogPush({ type: 'var', key: key, opt: ent.opt, reason: 'host', before: before });
+    sdLogPush({ type: 'var', key: key, opt: ent.opt, reason: 'host', before: before, quiet: (Date.now() - sdHostMvuEvtAt) < 2500 });
   }
   return ent;
 }
@@ -977,7 +980,7 @@ function sdFlushScopeEdits(o) {
     try { sdSyncScope(ent.key, ent.opt); } catch (e) {}
   }
   ent.keep = false;
-  sdLogPush({ type: 'var', key: ent.key, opt: ent.opt, reason: 'panel-edit', before: null });
+  sdLogPush({ type: 'var', key: ent.key, opt: ent.opt, reason: 'panel-edit', before: null, quiet: true });
   sdNotifyFrames(ent.key);
 }
 
@@ -1031,7 +1034,7 @@ function sdAfterPanelWrite(o, reason) {
     ent.hashAt = Date.now();
   }
   ent.keep = false;
-  sdLogPush({ type: 'var', key: ent.key, opt: ent.opt, reason: reason || 'panel', before: before });
+  sdLogPush({ type: 'var', key: ent.key, opt: ent.opt, reason: reason || 'panel', before: before, quiet: true });
   sdNotifyFrames(ent.key);
   try { if (typeof refreshLiveStateNow === 'function') refreshLiveStateNow(); } catch (e) {}
   return ent.ref;
@@ -1176,7 +1179,13 @@ window.getUserAvatarPath=function(){return window.getPersonaAvatarPath('current'
 window.eventOn=function(t,l){t=String(t);evWatch(t);return evAdd(t,l,false);};
 window.eventOnce=function(t,l){t=String(t);evWatch(t);return evAdd(t,l,true);};
 window.eventRemoveListener=function(t,l){evRemove(String(t),l);};
-window.eventEmit=function(t){var args=Array.prototype.slice.call(arguments,1);evDispatch(String(t),args);return Promise.resolve();};
+var selfEmit={};
+function argsKey(a){try{return JSON.stringify(a);}catch(e){return '';}}
+window.eventEmit=function(t){var nm=String(t);var args=Array.prototype.slice.call(arguments,1);
+try{selfEmit[nm]={k:argsKey(args),at:Date.now()};}catch(e){}
+evDispatch(nm,args);
+try{hostCall('__sdEmitHost',[nm,args]);}catch(e){}
+return Promise.resolve();};
 window.getChatMessages=function(arg,opt){var hr=hostCall('getChatMessages',arguments);if(hr.ok)return hr.v;var S=live();opt=opt||{};
 var a=msgs(),total=chatLen();
 var role=opt.role||"all",hide=opt.hide_state||"all",inc=!!opt.include_swipes;
@@ -1231,11 +1240,11 @@ return stub;})();
 window.toastr={info:function(m,t){call("toast",["info",String(m||"")]).catch(function(){});},success:function(m,t){call("toast",["success",String(m||"")]).catch(function(){});},warning:function(m,t){call("toast",["warning",String(m||"")]).catch(function(){});},error:function(m,t){call("toast",["error",String(m||"")]).catch(function(){});}};
 function sdRepeat(fn){try{
 var passes=[0,60,160,360,700,1200,2000,3200];
-for(var i=0;i<passes.length;i++){(function(ms){try{setTimeout(function(){try{fn();}catch(e){}},ms);}catch(e){}})(passes[i]);}
+for(var i=0;i<passes.length;i++){(function(ms,late){try{setTimeout(function(){try{fn(late);}catch(e){}},ms);}catch(e){}})(passes[i],i>=6);}
 try{
 if(typeof MutationObserver==='function'&&document.documentElement){
 var pending=0;
-var mo=new MutationObserver(function(){if(pending)return;pending=1;try{setTimeout(function(){pending=0;try{fn();}catch(e){}},90);}catch(e){}});
+var mo=new MutationObserver(function(){if(pending)return;pending=1;try{setTimeout(function(){pending=0;try{fn(true);}catch(e){}},90);}catch(e){}});
 mo.observe(document.documentElement,{childList:true,subtree:true});
 try{setTimeout(function(){try{mo.disconnect();}catch(e){}},4200);}catch(e){}
 }
@@ -1249,10 +1258,13 @@ if(!document.__sdExpandHooked){
 document.__sdExpandHooked=1;
 try{document.addEventListener('click',function(ev){if(autoClicking)return;try{var t=ev.target;while(t&&t!==document.body){if(t.tagName==='SUMMARY'||t.tagName==='DETAILS'||(t.getAttribute&&t.getAttribute('aria-expanded')!==null)){t.__sdUserToggle=true;}t=t.parentElement;}}catch(e){}},true);}catch(e){}
 }
-function pass(){
+function pass(late){
 try{
 var ds=document.querySelectorAll('details:not([open])');
 for(var i=0;i<ds.length;i++){var d=ds[i];if(hiddenOf(d)||nested(d)||d.__sdUserToggle)continue;d.__sdAutoExpanded=true;try{d.open=true;}catch(e){}}
+// 只在前几轮（内容刚渲染出来时）点 aria-expanded 折叠头：后期出现的按钮多半是二级界面自己的开关，
+// 替用户点会把它提前打开/关掉，导致用户自己点的时候反而打不开
+if(late)return;
 var bs=document.querySelectorAll('[aria-expanded="false"]');
 for(var j=0;j<bs.length;j++){
 var b=bs[j];
@@ -1269,7 +1281,7 @@ autoClicking--;
 }
 }catch(e){}
 }
-pass();
+pass(false);
 sdRepeat(pass);
 }catch(e){}}
 if(FLAGS.expandAll){try{if(document.readyState==='loading'){document.addEventListener('DOMContentLoaded',autoExpand,{once:true});}else{autoExpand();}}catch(e){}}
@@ -1303,8 +1315,14 @@ try{var sq0=hostCall('__sdSeq',[]);if(sq0.ok&&typeof sq0.v==='number'&&isFinite(
 function sdPublishVarEvents(list){
 for(var i=0;i<list.length;i++){
 var e=list[i];if(!e)continue;
-if(e.type==='evt'){try{evDispatch(String(e.name||''),Array.isArray(e.args)?e.args:[]);}catch(err0){}continue;}
+if(e.type==='evt'){
+try{var se=selfEmit[e.name];if(se&&(Date.now()-se.at)<400&&argsKey(e.args)===se.k){delete selfEmit[e.name];continue;}}catch(e1){}
+try{evDispatch(String(e.name||''),Array.isArray(e.args)?e.args:[]);}catch(err0){}
+continue;}
 if(e.type!=='var')continue;
+// quiet：面板自己写变量（酒馆页面里 replaceVariables/updateVariablesWith 本来就不发 MVU 事件），
+// 或宿主真实 MVU 事件刚刚已经转发过——不再合成一遍，避免把状态栏刚打开的二级界面重渲染掉
+if(e.quiet)continue;
 var o=e.opt||{};var t=o.type||'chat';
 if(t==='message'){
 var mid=(o.message_id===undefined||o.message_id===null||o.message_id==='latest')?window.getCurrentMessageId():Number(o.message_id);
@@ -1385,6 +1403,19 @@ function callHostApi(name, args) {
   }
   if (name === '__sdAvatarPath') {
     try { return sdAvatarPath(String(a[0] || ''), a[1]); } catch (e) { return null; }
+  }
+  if (name === '__sdEmitHost') {
+    // 面板里 eventEmit 除了本地派发，也像酒馆页面里一样发到宿主事件总线（页面上的卡片脚本 / 其它 iframe 才能收到）
+    try {
+      const nm = String(a[0] || '');
+      const ag = Array.isArray(a[1]) ? a[1] : [];
+      const fn = hostGlobal('eventEmit');
+      if (nm && typeof fn === 'function') {
+        const r = fn.apply(null, [nm].concat(ag));
+        if (r && typeof r.catch === 'function') r.catch(() => {});
+      }
+    } catch (e) {}
+    return true;
   }
   if (name === '__sdSync') {
     try { sdSyncAll(); } catch (e) {}

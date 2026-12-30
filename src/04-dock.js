@@ -1291,7 +1291,11 @@ function initDock() {
   // 这里跟它同步刷新，不再只依赖 700ms 轮询
   hookTavernEvent('CHARACTER_MESSAGE_RENDERED', refreshLive);
   hookTavernEvent('USER_MESSAGE_RENDERED', refreshLive);
-  hookTavernEvent('mag_variable_update_ended', refreshLive);
+  // 真实 MVU 变量更新事件：面板监听时宿主会原样转发；变量日志那边就不再合成一遍（避免重复派发/重渲染）
+  hookTavernEvent('mag_variable_update_ended', () => {
+    sdHostMvuEvtAt = Date.now();
+    refreshLive();
+  });
   // 生成彻底结束（此时卡片自带的变量引擎通常已写完变量）再补一次刷新，避免比引擎的异步同步早一步
   hookTavernEvent('generation_ended', refreshLive);
 }
