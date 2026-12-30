@@ -24,6 +24,111 @@ function parseFindRegex(str) {
   }
 }
 
+/* ---- 还原酒馆的正则链：候选正则拿到的必须是「排在它前面的显示正则都跑完后的正文」 ----
+   酒馆显示楼层时，会把全局正则 + 角色卡正则按顺序依次作用在同一条正文上（前一条的输出是后一条的输入）。
+   本脚本以前是把每条候选正则直接跑在原始正文上：卡片里若有「隐藏思维链」之类的正则排在剪字台前面，
+   酒馆里剪字台看到的是去掉思维链后的正文；我们却把带思维链的原文交给它——思维链里只要提到
+   `<newspaper ...>` 标签，正则就会从思维链一路匹配到正文里真正的 `</newspaper>`，
+   把思维链残片 + 叙事正文全当成报纸正文捕获出来（「把其他整体的文字都显示出来了」）。
+   这里按酒馆同样的顺序把前置正则跑到候选正则之前，缓存每一条之前的中间结果。 */
+const SD_CHAIN_TTL = 1500;
+const SD_CHAIN_MAX_LEN = 1200000;
+let sdChainCache = { card: '', ts: 0, list: [] };
+let sdPreCache = { raw: null, list: null, states: [] };
+
+/* 酒馆当前会作用在 AI 回复显示上的正则（全局在前、角色卡在后；含被我们停用的原正则、跳过我们加的隐藏正则） */
+function sdDisplayChainList() {
+  const card = String(sdCardKey ? sdCardKey() : '');
+  const now = Date.now();
+  if (sdChainCache.list.length && sdChainCache.card === card && now - sdChainCache.ts < SD_CHAIN_TTL) return sdChainCache.list;
+  let g = [];
+  let c = [];
+  try { g = getTavernRegexes({ type: 'global' }) || []; } catch (e) { g = []; }
+  try { c = getCharRegexes() || []; } catch (e) { c = []; }
+  const list = [];
+  const seen = {};
+  const add = (r) => {
+    if (!r || typeof r !== 'object' || isManagedRegex(r)) return;
+    const key = String(r.id || '') || ('n:' + String(r.script_name || ''));
+    if (seen[key]) return;
+    seen[key] = 1;
+    const src = r.source;
+    if (src && src.ai_output === false) return;
+    const dest = r.destination;
+    if (dest && dest.display === false) return;
+    list.push(r);
+  };
+  for (let i = 0; i < g.length; i++) add(g[i]);
+  for (let i = 0; i < c.length; i++) add(c[i]);
+  sdChainCache = { card: card, ts: now, list: list };
+  sdPreCache = { raw: null, list: null, states: [] };
+  return list;
+}
+
+/* 与酒馆 runRegexScript 一致的替换：只展开 $1..$n / $<name>（{{match}} 视为 $0）并去掉 trim_strings */
+function sdRunRegexOnText(r, text) {
+  let re = null;
+  try { re = parseFindRegex(r.find_regex); } catch (e) {}
+  if (!re) return text;
+  const flags = re.flags.indexOf('g') >= 0 ? re.flags : re.flags + 'g';
+  let gre = null;
+  try { gre = new RegExp(re.source, flags); } catch (e) { return text; }
+  const tpl = String(r.replace_string == null ? '' : r.replace_string).replace(/\{\{match\}\}/gi, '$0');
+  const trims = Array.isArray(r.trim_strings) ? r.trim_strings.map((x) => String(x == null ? '' : x)).filter(Boolean) : [];
+  const filt = (v) => {
+    let x = v == null ? '' : String(v);
+    for (let i = 0; i < trims.length; i++) { try { x = x.split(trims[i]).join(''); } catch (e) {} }
+    return x;
+  };
+  try {
+    return String(text).replace(gre, function () {
+      const args = arguments;
+      return tpl.replace(/\$(\d+)|\$<([^>]+)>/g, (all, num, name) => {
+        let m;
+        if (num) m = args[Number(num)];
+        else if (name) { const gr = args[args.length - 1]; m = gr && typeof gr === 'object' ? gr[name] : undefined; }
+        return m ? filt(m) : '';
+      });
+    });
+  } catch (e) { return text; }
+}
+
+/* 候选正则「应该看到的正文」：原始正文依次跑过排在它前面的显示正则 */
+function sdMessageForCandidate(cand, raw) {
+  const rawS = String(raw == null ? '' : raw);
+  if (!cand) return rawS;
+  const list = sdDisplayChainList();
+  if (sdPreCache.raw !== rawS || sdPreCache.list !== list) {
+    sdPreCache = { raw: rawS, list: list, states: [rawS] };
+  }
+  let idx = -1;
+  const cid = String(cand.id || '');
+  const cname = String(cand.name || '');
+  for (let i = 0; i < list.length; i++) {
+    const r = list[i];
+    if ((cid && r.id && String(r.id) === cid) || (cname && String(r.script_name || '') === cname)) { idx = i; break; }
+  }
+  if (idx <= 0) return rawS;
+  try {
+    while (sdPreCache.states.length <= idx) {
+      const k = sdPreCache.states.length - 1;
+      const r = list[k];
+      const prev = sdPreCache.states[k];
+      let next = prev;
+      const off = r.enabled === false && (() => { try { return sdDisabledByUsNames().indexOf(String(r.script_name || '')) >= 0; } catch (e) { return false; } })();
+      const depthSkip = (typeof r.min_depth === 'number' && r.min_depth >= -1 && 0 < r.min_depth) || (typeof r.max_depth === 'number' && r.max_depth >= 0 && 0 > r.max_depth);
+      if ((r.enabled === false && !off) || depthSkip || prev.length > SD_CHAIN_MAX_LEN) {
+        sdPreCache.states.push(prev);
+        continue;
+      }
+      try { next = sdRunRegexOnText(r, prev); } catch (e) { next = prev; }
+      sdPreCache.states.push(next);
+    }
+  } catch (e) {}
+  const out = sdPreCache.states[idx];
+  return out == null ? rawS : out;
+}
+
 /* 从 replaceString 里找第一个有 id/class 的顶层元素，作为在正文里隐藏用的选择器 */
 function findRootSelector(rep) {
   const s = String(rep || '');
@@ -342,7 +447,9 @@ function expandCompiled(parts, match) {
 
 /* 轻量命中检测：只判断当前 swipe 正文有没有命中 find_regex（用于非当前标签页的来源显隐，不生成 HTML） */
 function sourceHasMatch(cand, snapshot) {
-  const raw = String(snapshot.raw || '');
+  let raw = String(snapshot.raw || '');
+  // 候选正则拿到的正文 = 原始正文跑过排在它前面的显示正则（与酒馆显示楼层时的正则链一致）
+  try { raw = sdMessageForCandidate(cand, raw); } catch (e) {}
   let re = cand.__sdRe;
   if (re === undefined) {
     const r = parseFindRegex(cand.find);
@@ -378,7 +485,9 @@ function unwrapStatusHtml(html) {
 }
 
 function renderSourceHtml(cand, snapshot) {
-  const raw = String(snapshot.raw || '');
+  let raw = String(snapshot.raw || '');
+  // 候选正则拿到的正文 = 原始正文跑过排在它前面的显示正则（与酒馆显示楼层时的正则链一致）
+  try { raw = sdMessageForCandidate(cand, raw); } catch (e) {}
   const re = parseFindRegex(cand.find);
   const last = cand.__sdLast;
   if (!re) { cand.__sdLast = { key: '', html: '', dynamic: false }; return ''; }
