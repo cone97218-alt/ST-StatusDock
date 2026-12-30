@@ -273,39 +273,40 @@ function chatUsesMessageVars(chat) {
   return false;
 }
 
-/* 去掉正文里的「思维链 / 推理过程」块（<thinking>…</thinking>、<think>…</think>、<reasoning>…</reasoning>、
-   <Interleaving>…</Interleaving> 等，以及 summary 写着思维链/思考/推理的 <details> 块）。
-   酒馆正文里这些块通常被卡片的显示正则隐藏，但状态栏正则往往在原始正文上做捕获（例如 /(.*)<StatusPlaceHolderImpl\/>/s
-   把整条消息塞进 $1），不先去掉就会把思维链一起捕获进侧边栏。 */
+/* 去掉「思维链 / 推理过程」块（<thinking>…</thinking>、<think>…</think>、<reasoning>…</reasoning>、
+   <Interleaving>…</Interleaving> 等成对标签，以及 summary 写着思维链/思考/推理的 <details> 折叠块）和
+   MVU 变量更新指令块（<UpdateVariable>…</UpdateVariable>）。只处理「成对」块，不截断未闭合标签
+   （输出是状态栏 HTML，脚本字符串里可能就写着 '<thinking>'，绝不能从那截断）；
+   <script>/<style> 内部内容原样保留，不参与匹配。 */
 const SD_REASON_TAGS = 'think|thinking|thought|thoughts|reasoning|reason|analysis|interleaving|cot|scratchpad|chain[-_]?of[-_]?thought';
-const SD_REASON_TAG_RE = new RegExp('^(?:' + SD_REASON_TAGS + ')$', 'i');
-/* MVU 变量更新指令块（<UpdateVariable>_.set(...);</UpdateVariable> 等）：同样被卡片的显示正则藏起来，不是正文内容 */
 const SD_HIDDEN_BLOCK_TAGS = 'updatetvariable|updatevariable|updatevariables|update_variable|update_variables|updatevar';
+const SD_PAIR_RE = new RegExp('<(' + SD_REASON_TAGS + ')\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>', 'gi');
+const SD_HIDDEN_PAIR_RE = new RegExp('<(' + SD_HIDDEN_BLOCK_TAGS + ')\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>', 'gi');
 function sdStripReasoning(text) {
   let s = String(text == null ? '' : text);
   if (!s) return s;
   try {
-    // 成对标签块：<thinking ...>...</thinking>（不区分大小写、跨行；只匹配思维链标签，不会把外层 <div> 一起吞掉）
-    const pairRe = new RegExp('<(' + SD_REASON_TAGS + ')\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>', 'gi');
-    const hiddenRe = new RegExp('<(' + SD_HIDDEN_BLOCK_TAGS + ')\\b[^>]*>[\\s\\S]*?<\\/\\1\\s*>', 'gi');
-    for (let i = 0; i < 8; i++) {
-      const next = s.replace(pairRe, '').replace(hiddenRe, '');
-      if (next === s) break;
-      s = next;
+    // 按 <script>/<style> 切段：只处理普通 HTML/文本段，脚本与样式原样保留
+    const parts = s.split(/(<script\b[^>]*>[\s\S]*?<\/script\s*>|<style\b[^>]*>[\s\S]*?<\/style\s*>)/gi);
+    for (let pi = 0; pi < parts.length; pi++) {
+      const part = parts[pi];
+      if (!part) continue;
+      if (/^<(?:script|style)\b/i.test(part)) continue;
+      let seg = part;
+      for (let i = 0; i < 8; i++) {
+        const next = seg.replace(SD_PAIR_RE, '').replace(SD_HIDDEN_PAIR_RE, '');
+        if (next === seg) break;
+        seg = next;
+      }
+      // 折叠块 <details><summary>思维链/思考过程/Reasoning…</summary>…</details>
+      seg = seg.replace(/<details\b[^>]*>[\s\S]*?<\/details\s*>/gi, (all) => {
+        const sm = all.match(/<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i);
+        const title = sm ? sm[1].replace(/<[^>]*>/g, '') : '';
+        return /思维链|思维过程|思考过程|思考|推理过程|推理|内心独白|reasoning|thinking|\bcot\b|chain[-_ ]?of[-_ ]?thought/i.test(title) ? '' : all;
+      });
+      parts[pi] = seg;
     }
-    // 流式输出中还没闭合的思维链 / 更新指令块：成对的已被上一步删掉，剩下的开标签说明它没闭合，直接截到结尾
-    const openTagRe = /<([a-zA-Z][\w-]*)\b[^>]*>/g;
-    let om;
-    while ((om = openTagRe.exec(s))) {
-      const tag = om[1];
-      if (SD_REASON_TAG_RE.test(tag) || new RegExp('^(?:' + SD_HIDDEN_BLOCK_TAGS + ')$', 'i').test(tag)) { s = s.slice(0, om.index); break; }
-    }
-    // 折叠块 <details><summary>思维链/思考过程/Reasoning…</summary>…</details>
-    s = s.replace(/<details\b[^>]*>[\s\S]*?<\/details\s*>/gi, (all) => {
-      const sm = all.match(/<summary\b[^>]*>([\s\S]*?)<\/summary\s*>/i);
-      const title = sm ? sm[1].replace(/<[^>]*>/g, '') : '';
-      return /思维链|思维过程|思考过程|思考|推理过程|推理|内心独白|reasoning|thinking|\bcot\b|chain[-_ ]?of[-_ ]?thought/i.test(title) ? '' : all;
-    });
+    s = parts.join('');
   } catch (e) {}
   return s;
 }
