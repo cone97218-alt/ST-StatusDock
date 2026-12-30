@@ -15,7 +15,7 @@
 - **面板里读到的正则状态与酒馆一致**：为隐藏正文原状态栏而停用的卡片正则，在面板 iframe 里通过 `getTavernRegexes` / `SillyTavern.getContext()` / `getCharacter` 读到的仍是「启用」状态，脚本加的「状态栏侧边栏·隐藏·…」正则不可见——状态栏脚本检查「这张卡的局部正则是否启用」时不会误报（正文里该正则依然是停用/隐藏状态）；同时补齐了面板里常用的酒馆助手接口（`getTavernRegexes / getCharacter / getLorebookEntries / getPreset / substitudeMacros / formatAsTavernRegexedString` 等）经桥接转发。
 - **隐藏正文里的原状态栏**：
   - 内联 HTML 状态栏（`div + style`）：保留原正则，自动解析根元素选择器并在正文里 CSS `display:none` 隐藏（直接移出文档流、不占位不重排），同时把只剩状态栏的空壳 `<p>` / `<pre>` 包裹块一起收掉；
-  - 整页 HTML 状态栏（`<!DOCTYPE>/<html>`，酒馆助手会渲染成 iframe）或拿不到根选择器：停用原正则，并自动加一条「隐藏占位符」正则（`findRegex` → 空），正文里不留占位；关闭/取消勾选时还原。
+  - 整页 HTML 状态栏（`<!DOCTYPE>/<html>`，酒馆助手会渲染成 iframe）或拿不到根选择器：停用原正则，并自动加一条「隐藏占位符」正则（`findRegex` → 空），正文里不留占位；关闭/取消勾选时还原。隐藏正则**紧跟在原正则原来的位置**（与酒馆里原正则同一个执行次序，后面若还有别的正则改写正文也不会影响隐藏命中）；原正则若把占位符前的正文一起捕获、再在模板末尾用 `$1` 接回去，隐藏时会保留这些尾部捕获引用（正文照常显示，只隐藏状态栏本身）。
 - **多状态栏标签页**：同时勾选多个来源时，面板顶部变成一排简洁的胶囊标签页（当前项用主题强调色淡染 + 小圆点，可横向滑动、不带粗重分割条），点标签切换；当前 swipe 里没有命中占位符的来源直接不显示——不出提示、不占位、标签页里也不出现（只有一个来源有内容时不显示标签栏）。
 - **手动刷新按钮**：面板右上角（收起箭头左侧）有刷新按钮，点一下强制重建当前标签页 iframe、重新读取最新变量（手动修正 MVU 变量后、或外部脚本改了变量没发事件时用）；iframe 内的 `getVariables / getChatMessages` 优先直通宿主真实 API（和酒馆聊天里的状态栏读到的完全一致，支持任意楼层变量与聊天变量手动修改），快照只作兜底。
 - **变量状态栏可交互**：iframe 内对变量的修改会经桥接写回酒馆（`replaceVariables / updateVariablesWith / insertOrAssignVariables / deleteVariable / Mvu.replaceMvuData / Mvu.parseMessage / setChatMessages / triggerSlash`）；写回后**同步**把最新状态推给当前 iframe（不重建、不闪、不重排），状态栏自己的事件回调里读 `getVariables` 立刻就是新值；面板打开期间每 700ms 轻量比对一次「当前显示楼层」的变量签名，别的脚本/游戏直接写变量却没发任何事件时也会自动刷新。

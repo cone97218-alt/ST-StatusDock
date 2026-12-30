@@ -268,13 +268,31 @@ function hideRegexId(name) {
   return DOCK_PREFIX + '-hide-' + hashKey(name);
 }
 
+/* 隐藏正文里的原状态栏时用的替换串：
+   绝大多数模板的 findRegex 只匹配状态栏那一块（如 `<newspaper>…</newspaper>`、`<StatusPlaceHolderImpl/>`），
+   替换成空串即可；但有些模板的正则会把「占位符前面的正文」一起匹配进来（如 `(.*)<StatusPlaceHolderImpl\/>`），
+   再在模板末尾用 `$1` 把正文原样接回去。这种如果直接替换成空串，正文文字也会被一起删掉（表现为正文缺段/错位）。
+   所以这里看一下模板最后一个标签之后剩下的尾部：如果只有捕获组引用（`$1` 之类），就保留它（正文照常留下），
+   否则一律替换成空串。 */
+function hideReplacementFor(rep) {
+  const s = String(rep || '');
+  const k = s.lastIndexOf('>');
+  if (k < 0) return '';
+  let tail = s.slice(k + 1);
+  tail = tail.replace(/```[a-zA-Z0-9_-]*/g, '').replace(/-{3,}/g, '');
+  const compact = tail.replace(/\s+/g, '');
+  if (!compact) return '';
+  if (!/^(?:\$\d+)+$/.test(compact)) return '';
+  return tail;
+}
+
 function makeHideRegex(cand) {
   return {
     id: hideRegexId(cand.name),
     script_name: hideRegexName(cand.name),
     enabled: true,
     find_regex: cand.find,
-    replace_string: '',
+    replace_string: hideReplacementFor(cand.replace),
     trim_strings: [],
     source: { user_input: false, ai_output: true, slash_command: false, world_info: false, reasoning: false },
     destination: { display: true, prompt: false },
@@ -297,6 +315,8 @@ async function syncSourceRegexes() {
     sourceRetry = 0;
     const list = getCharRegexes();
     const cands = getCandidates();
+    // 正则还没加载好（切卡/切聊天瞬间）：保持现状，别把已经停用/隐藏的还原回去，否则正文里原状态栏会重新冒出来
+    if (!list.length || !cands.length) return;
     const byName = {};
     cands.forEach((c) => { byName[c.name] = c; });
     const curName = currentCharName() || '__current__';
@@ -316,7 +336,13 @@ async function syncSourceRegexes() {
       if (!needDisable[n]) needRestore[n] = true;
     });
     const wantHide = {};
-    Object.keys(needDisable).forEach((n) => { wantHide[hideRegexId(n)] = makeHideRegex(needDisable[n]); });
+    const hideNameOf = {};
+    Object.keys(needDisable).forEach((n) => {
+      const id = hideRegexId(n);
+      wantHide[id] = makeHideRegex(needDisable[n]);
+      hideNameOf[id] = n;
+    });
+    const findOrigIdx = (arr, name) => arr.findIndex((r) => r && !isManagedRegex(r) && r.script_name === name);
 
     // 先算出是否真的需要改动，避免每次切聊天/切回卡都触发一次正则更新
     let diff = false;
@@ -332,9 +358,14 @@ async function syncSourceRegexes() {
     const wantIds = Object.keys(wantHide);
     if (curManaged.length !== wantIds.length) diff = true;
     curManaged.forEach((r) => {
-      const w = wantHide[String(r.id || '')];
+      const id = String(r.id || '');
+      const w = wantHide[id];
       if (!w) { diff = true; return; }
-      if (r.find_regex !== w.find_regex || r.replace_string !== '' || r.enabled !== true) diff = true;
+      if (r.find_regex !== w.find_regex || r.replace_string !== w.replace_string || r.enabled !== true) diff = true;
+      // 隐藏正则必须紧跟在原正则后面（与原来同一个位置）：酒馆按顺序跑正则，原正则原本能正常渲染，
+      // 说明它当时看到的正文是对的；留在列表末尾的话，后面若还有别的正则改动过正文，隐藏正则就可能匹配不到
+      const oi = findOrigIdx(list, hideNameOf[id]);
+      if (oi >= 0 && list.indexOf(r) !== oi + 1) diff = true;
     });
 
     let changed = false;
@@ -355,24 +386,19 @@ async function syncSourceRegexes() {
             changed = true;
           }
         });
+        // 先把我们加过的隐藏正则全部摘掉，再按原正则的位置重新插回去（不能留在列表末尾，见上面 diff 的说明）
         for (let i = next.length - 1; i >= 0; i--) {
-          const r = next[i];
-          if (!r || !isManagedRegex(r)) continue;
-          const id = String(r.id || '');
-          if (!wantHide[id]) {
+          if (next[i] && isManagedRegex(next[i])) {
             next.splice(i, 1);
             changed = true;
-          } else {
-            const w = wantHide[id];
-            if (r.find_regex !== w.find_regex || r.replace_string !== '' || r.enabled !== true) {
-              next[i] = Object.assign({}, r, { find_regex: w.find_regex, replace_string: '', enabled: true });
-              changed = true;
-            }
-            delete wantHide[id];
           }
         }
         Object.keys(wantHide).forEach((id) => {
-          next.push(wantHide[id]);
+          const w = wantHide[id];
+          const name = hideNameOf[id];
+          const oi = findOrigIdx(next, name);
+          const at = oi >= 0 ? oi + 1 : next.length;
+          next.splice(at, 0, w);
           changed = true;
         });
         return next;
