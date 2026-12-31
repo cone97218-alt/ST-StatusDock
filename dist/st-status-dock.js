@@ -1,7 +1,7 @@
-/*! ST-StatusDock v0.10.39 | 通用状态栏侧边栏 | built 2026-12-30T21:52:57.712Z */
+/*! ST-StatusDock v0.10.40 | 通用状态栏侧边栏 | built 2026-12-31T07:13:59.140Z */
 (function () {
 'use strict';
-const VERSION = "0.10.39";
+const VERSION = "0.10.40";
 
 /* ================= 00-base.js ================= */
 /* ================= 基础环境 ================= */
@@ -3379,53 +3379,98 @@ async function doCheckUpdate(btn) {
   }
 }
 
-function mountMenuEntry() {
-  const ensure = () => {
-    const menu = hostDoc.getElementById('extensionsMenu');
-    if (!menu) return false;
-    if (hostDoc.getElementById(MENU_SETTINGS_ID)) return true;
-    const item = hostDoc.createElement('div');
-    item.id = MENU_SETTINGS_ID;
-    item.className = 'list-group-item flex-container flexGap5 interactable';
-    item.tabIndex = 0;
-    item.setAttribute('role', 'button');
-    item.title = '状态栏侧边栏设置';
-    item.innerHTML = '<i class="fa-solid fa-table-columns extensionsMenuExtensionButton"></i><span>状态栏侧边栏</span>';
-    const open = (e) => {
-      if (e) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-      try {
-        menu.style.display = 'none';
-      } catch (err) {}
-      openPanel();
-    };
-    item.addEventListener('click', open);
-    item.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') open(e);
-    });
-    menu.insertBefore(item, menu.firstChild);
-    return true;
+/* ---- 魔法棒菜单入口：启动即注入，独立于聊天生命周期 ----
+   以前只在进入角色卡后的 mountDockApp 里调用，并靠「body 全子树 MutationObserver + 900ms 轮询」兜底：
+   - 脚本在聊天界面就绪之后才加载、新开空聊天（welcome 页被当成主界面）、CHAT_CHANGED 早于脚本注册时，
+     入口会一直缺失，只能去酒馆助手把脚本重开一次；而且它排在挂载的重活（整份主题 CSS、面板 DOM）后面，出现得慢；
+   - 观察 body 全子树时，流式输出每个 token 都会触发回调（每次还做两次 getElementById）。
+   现在：启动（以及 DOMContentLoaded）立即注入；只观察菜单节点自身的 childList（不递归），被外部清掉时立刻补回；
+   菜单节点尚未解析出来时做少量有界重试（约 3 秒），之后交给生命周期信号顺带补注入，不挂常驻定时器。 */
+let menuWatchedEl = null;
+
+function buildMenuEntry(menu) {
+  const item = hostDoc.createElement('div');
+  item.id = MENU_SETTINGS_ID;
+  item.className = 'list-group-item flex-container flexGap5 interactable';
+  item.tabIndex = 0;
+  item.setAttribute('role', 'button');
+  item.title = '状态栏侧边栏设置';
+  item.innerHTML = '<i class="fa-solid fa-table-columns extensionsMenuExtensionButton"></i><span>状态栏侧边栏</span>';
+  const open = (e) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    try {
+      menu.style.display = 'none';
+    } catch (err) {}
+    openPanel();
   };
-  ensure();
+  item.addEventListener('click', open);
+  item.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') open(e);
+  });
+  return item;
+}
+
+function watchMenu(menu) {
   try {
     const Obs = hostWin.MutationObserver || MutationObserver;
-    if (Obs && hostDoc.body) {
-      menuObserver = new Obs(() => {
-        if (!hostDoc.getElementById(MENU_SETTINGS_ID) && hostDoc.getElementById('extensionsMenu')) ensure();
-      });
-      menuObserver.observe(hostDoc.body, { childList: true, subtree: true });
+    if (!Obs || !menu) return;
+    if (menuObserver) menuObserver.disconnect();
+    menuObserver = new Obs(() => {
+      if (disposed) return;
+      if (!menu.isConnected) {
+        // 菜单节点被整体替换：重新找新的 #extensionsMenu
+        const m = hostDoc.getElementById('extensionsMenu');
+        if (m && m !== menu) ensureMenuEntry();
+        return;
+      }
+      if (!menu.querySelector('#' + MENU_SETTINGS_ID)) ensureMenuEntry();
+    });
+    menuObserver.observe(menu, { childList: true });
+    menuWatchedEl = menu;
+  } catch (e) {}
+}
+
+function ensureMenuEntry() {
+  if (disposed) return true;
+  let menu = null;
+  try {
+    menu = hostDoc.getElementById('extensionsMenu');
+  } catch (e) {
+    return false;
+  }
+  if (!menu) return false;
+  if (!menu.querySelector('#' + MENU_SETTINGS_ID)) {
+    menu.insertBefore(buildMenuEntry(menu), menu.firstChild);
+  }
+  if (!menuObserver || menuWatchedEl !== menu) watchMenu(menu);
+  return true;
+}
+
+function mountMenuEntry() {
+  if (ensureMenuEntry()) return;
+  try {
+    if (hostDoc.readyState === 'loading') {
+      hostDoc.addEventListener('DOMContentLoaded', () => { if (!disposed) ensureMenuEntry(); }, { once: true });
     }
   } catch (e) {}
+  if (menuRetry) return;
+  let tries = 0;
   menuRetry = hostWin.setInterval(() => {
-    if (disposed || ensure()) {
-      try {
-        hostWin.clearInterval(menuRetry);
-      } catch (e) {}
+    if (disposed || ensureMenuEntry()) {
+      try { hostWin.clearInterval(menuRetry); } catch (e) {}
+      menuRetry = 0;
+      return;
+    }
+    tries += 1;
+    if (tries >= 20) {
+      // 约 3 秒还没等到菜单节点：停掉定时器，之后由点击 / 聚焦 / 切聊天等生命周期信号顺带补注入
+      try { hostWin.clearInterval(menuRetry); } catch (e) {}
       menuRetry = 0;
     }
-  }, 900);
+  }, 150);
 }
 
 /* ================= 04-dock.js ================= */
@@ -4664,11 +4709,22 @@ function unregisterDockCommand() {
 
 /* ---- 酒馆事件 ---- */
 const tavernHandlers = [];
+function resolveTavernEventName(name) {
+  try {
+    if (typeof tavern_events !== 'undefined' && tavern_events && tavern_events[name]) return tavern_events[name];
+  } catch (e) {}
+  // 酒馆助手没注入 tavern_events 时退回酒馆原生事件名，避免 eventOn('CHAT_CHANGED') 订阅到不存在的事件名
+  try {
+    const ctx = getCtx();
+    const t = ctx && (ctx.event_types || ctx.eventTypes);
+    if (t && t[name]) return t[name];
+  } catch (e) {}
+  return ST_EVENT_FALLBACK[name] || name;
+}
 function hookTavernEvent(name, fn) {
   try {
     if (typeof eventOn !== 'function') return;
-    let ev = name;
-    if (typeof tavern_events !== 'undefined' && tavern_events && tavern_events[name]) ev = tavern_events[name];
+    const ev = resolveTavernEventName(name);
     const wrapped = function () {
       if (disposed) return;
       try {
@@ -4686,6 +4742,49 @@ function unhookTavernEvents() {
     tavernHandlers.forEach(([ev, fn]) => eventRemoveListener(ev, fn));
   } catch (e) {}
   tavernHandlers.length = 0;
+}
+
+/* ---- 酒馆 eventSource 直连（生命周期用） ----
+   酒馆助手脚本 iframe 的 eventOn 要走一层事件桥，脚本加载晚于 CHAT_CHANGED 时也会错过；
+   直接挂宿主 eventSource 同步触发、无桥接延迟，作为进入聊天 / 新消息渲染的即时唤醒信号（回调幂等、防抖合并）。 */
+const ST_EVENT_FALLBACK = {
+  CHAT_CHANGED: 'chat_id_changed',
+  CHAT_LOADED: 'chat_loaded',
+  CHARACTER_DELETED: 'character_deleted',
+  MESSAGE_SENT: 'message_sent',
+  MESSAGE_RECEIVED: 'message_received',
+  USER_MESSAGE_RENDERED: 'user_message_rendered',
+  CHARACTER_MESSAGE_RENDERED: 'character_message_rendered',
+};
+const hostHandlers = [];
+function hookHostEvent(name, fn) {
+  try {
+    const ctx = getCtx();
+    const es = ctx && ctx.eventSource;
+    if (!es || typeof es.on !== 'function') return false;
+    const types = ctx.event_types || ctx.eventTypes || null;
+    const ev = (types && types[name]) || ST_EVENT_FALLBACK[name] || name;
+    const wrapped = function () {
+      if (disposed) return;
+      try {
+        return fn.apply(null, arguments);
+      } catch (e) {}
+    };
+    es.on(ev, wrapped);
+    hostHandlers.push([es, ev, wrapped]);
+    return true;
+  } catch (e) {
+    return false;
+  }
+}
+function unhookHostEvents() {
+  hostHandlers.forEach(([es, ev, fn]) => {
+    try {
+      if (typeof es.removeListener === 'function') es.removeListener(ev, fn);
+      else if (typeof es.off === 'function') es.off(ev, fn);
+    } catch (e) {}
+  });
+  hostHandlers.length = 0;
 }
 
 function initDock() {
@@ -4852,8 +4951,7 @@ function mountDockApp() {
   installCallBridge();
   publishHostBridge();
   initDock();
-  mountMenuEntry();
-  ensurePanel();
+  // 设置面板改为首次点开时才构建（以前每次进入角色卡都整段建一遍，白白拖慢挂载与魔法棒入口出现）
   lifecycle.mounted = true;
   try { ensureSourcesForCard(); } catch (e) {}
   applyAll();
@@ -4873,23 +4971,21 @@ function unmountDockApp() {
   } catch (e) {}
   callBridgeInstalled = false;
   callBridgeHandler = null;
-  try { if (menuObserver) menuObserver.disconnect(); } catch (e) {}
-  menuObserver = null;
-  if (menuRetry) {
-    try { hostWin.clearInterval(menuRetry); } catch (e) {}
-    menuRetry = 0;
-  }
   if (panelEl) {
     try { hostDoc.removeEventListener('keydown', onPanelKey, true); } catch (e) {}
     try { panelEl.remove(); } catch (e) {}
     panelEl = null;
   }
   try {
-    [STYLE_ID, HIDE_STYLE_ID, 'st-status-dock-tab', 'st-status-dock-scrim', 'st-status-dock-pane', 'st-status-dock-panel', MENU_SETTINGS_ID]
+    // 魔法棒菜单入口与静态主题样式不属于角色卡界面：一直保留（切卡/回主界面不用重解析上百 KB CSS、入口也不闪没），
+    // 只在脚本销毁（dispose）时移除；隐藏正文原状态栏的规则先清空，避免旧卡规则带到下一张卡
+    ['st-status-dock-tab', 'st-status-dock-scrim', 'st-status-dock-pane', 'st-status-dock-panel']
       .forEach((id) => {
         const n = hostDoc.getElementById(id);
         if (n) n.remove();
       });
+    const hs = hostDoc.getElementById(HIDE_STYLE_ID);
+    if (hs) hs.textContent = '';
   } catch (e) {}
   dockState.tab = null;
   dockState.scrim = null;
@@ -4963,14 +5059,47 @@ function scheduleLifecycleCheck() {
   lifecycle.checkTimer = later(() => {
     lifecycle.checkTimer = 0;
     syncLifecycle();
-  }, 220);
+  }, 80);
 }
 
 function onLifecycleSignal() {
+  // 顺带补注入魔法棒入口：万一启动时 #extensionsMenu 还没解析出来，这里廉价地补一次（一次 getElementById）
+  if (!menuObserver) {
+    try { ensureMenuEntry(); } catch (e) {}
+  }
   scheduleLifecycleCheck();
 }
 
+/* 启动时聊天/角色可能还在异步加载（脚本早于 CHAT_CHANGED 执行完）：
+   短时间有界探测，一挂载就停；之后完全交给事件，不常驻轮询。 */
+let bootProbeTimer = 0;
+let bootProbeCount = 0;
+function stopBootProbe() {
+  if (bootProbeTimer) {
+    try { hostWin.clearInterval(bootProbeTimer); } catch (e) {}
+    bootProbeTimer = 0;
+  }
+}
+function startBootProbe() {
+  if (bootProbeTimer || disposed) return;
+  bootProbeCount = 0;
+  bootProbeTimer = hostWin.setInterval(() => {
+    if (disposed || lifecycle.mounted) {
+      stopBootProbe();
+      return;
+    }
+    bootProbeCount += 1;
+    if (!menuObserver) {
+      try { ensureMenuEntry(); } catch (e) {}
+    }
+    syncLifecycle();
+    if (lifecycle.mounted || bootProbeCount >= 30) stopBootProbe();
+  }, 150);
+}
+
 function startLifecycle() {
+  // 魔法棒入口先注入：不依赖聊天是否就绪、也不排在挂载重活后面
+  try { mountMenuEntry(); } catch (e) {}
   syncLifecycle();
   reconcileModifiedCards();
   hookTavernEvent('CHAT_CHANGED', () => {
@@ -4978,6 +5107,16 @@ function startLifecycle() {
   });
   try { hookTavernEvent('CHAT_LOADED', onLifecycleSignal); } catch (e) {}
   try { hookTavernEvent('CHARACTER_DELETED', onLifecycleSignal); } catch (e) {}
+  // 宿主 eventSource 直连：不依赖酒馆助手事件桥，进入聊天 / 新消息渲染时立刻唤醒（幂等，防抖合并）
+  hookHostEvent('CHAT_CHANGED', () => {
+    if (!lifecycle.mounted) onLifecycleSignal();
+  });
+  hookHostEvent('CHAT_LOADED', onLifecycleSignal);
+  hookHostEvent('CHARACTER_DELETED', onLifecycleSignal);
+  hookHostEvent('MESSAGE_SENT', onLifecycleSignal);
+  hookHostEvent('MESSAGE_RECEIVED', onLifecycleSignal);
+  hookHostEvent('USER_MESSAGE_RENDERED', onLifecycleSignal);
+  hookHostEvent('CHARACTER_MESSAGE_RENDERED', onLifecycleSignal);
   try { hostDoc.addEventListener('visibilitychange', onLifecycleSignal, true); } catch (e) {}
   try { hostWin.addEventListener('focus', onLifecycleSignal); } catch (e) {}
   try { hostWin.addEventListener('popstate', onLifecycleSignal); } catch (e) {}
@@ -4985,6 +5124,7 @@ function startLifecycle() {
   try { hostWin.addEventListener('pagehide', onHostPageHide); } catch (e) {}
   try { window.addEventListener('pagehide', onHostPageHide); } catch (e) {}
   try { hostWin.addEventListener('beforeunload', onHostPageHide); } catch (e) {}
+  if (!lifecycle.mounted) startBootProbe();
 }
 
 function stopLifecycle() {
@@ -4992,6 +5132,8 @@ function stopLifecycle() {
     try { clearLater(lifecycle.checkTimer); } catch (e) {}
     lifecycle.checkTimer = 0;
   }
+  stopBootProbe();
+  try { unhookHostEvents(); } catch (e) {}
   try { hostDoc.removeEventListener('visibilitychange', onLifecycleSignal, true); } catch (e) {}
   try { hostWin.removeEventListener('focus', onLifecycleSignal); } catch (e) {}
   try { hostWin.removeEventListener('popstate', onLifecycleSignal); } catch (e) {}
@@ -5088,6 +5230,8 @@ function dispose() {
   try {
     if (menuObserver) menuObserver.disconnect();
   } catch (e) {}
+  menuObserver = null;
+  menuWatchedEl = null;
   unhookTavernEvents();
   dockState.inited = false;
   try {

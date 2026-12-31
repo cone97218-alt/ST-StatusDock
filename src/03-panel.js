@@ -875,51 +875,96 @@ async function doCheckUpdate(btn) {
   }
 }
 
-function mountMenuEntry() {
-  const ensure = () => {
-    const menu = hostDoc.getElementById('extensionsMenu');
-    if (!menu) return false;
-    if (hostDoc.getElementById(MENU_SETTINGS_ID)) return true;
-    const item = hostDoc.createElement('div');
-    item.id = MENU_SETTINGS_ID;
-    item.className = 'list-group-item flex-container flexGap5 interactable';
-    item.tabIndex = 0;
-    item.setAttribute('role', 'button');
-    item.title = '状态栏侧边栏设置';
-    item.innerHTML = '<i class="fa-solid fa-table-columns extensionsMenuExtensionButton"></i><span>状态栏侧边栏</span>';
-    const open = (e) => {
-      if (e) {
-        e.preventDefault();
-        e.stopPropagation();
-      }
-      try {
-        menu.style.display = 'none';
-      } catch (err) {}
-      openPanel();
-    };
-    item.addEventListener('click', open);
-    item.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') open(e);
-    });
-    menu.insertBefore(item, menu.firstChild);
-    return true;
+/* ---- 魔法棒菜单入口：启动即注入，独立于聊天生命周期 ----
+   以前只在进入角色卡后的 mountDockApp 里调用，并靠「body 全子树 MutationObserver + 900ms 轮询」兜底：
+   - 脚本在聊天界面就绪之后才加载、新开空聊天（welcome 页被当成主界面）、CHAT_CHANGED 早于脚本注册时，
+     入口会一直缺失，只能去酒馆助手把脚本重开一次；而且它排在挂载的重活（整份主题 CSS、面板 DOM）后面，出现得慢；
+   - 观察 body 全子树时，流式输出每个 token 都会触发回调（每次还做两次 getElementById）。
+   现在：启动（以及 DOMContentLoaded）立即注入；只观察菜单节点自身的 childList（不递归），被外部清掉时立刻补回；
+   菜单节点尚未解析出来时做少量有界重试（约 3 秒），之后交给生命周期信号顺带补注入，不挂常驻定时器。 */
+let menuWatchedEl = null;
+
+function buildMenuEntry(menu) {
+  const item = hostDoc.createElement('div');
+  item.id = MENU_SETTINGS_ID;
+  item.className = 'list-group-item flex-container flexGap5 interactable';
+  item.tabIndex = 0;
+  item.setAttribute('role', 'button');
+  item.title = '状态栏侧边栏设置';
+  item.innerHTML = '<i class="fa-solid fa-table-columns extensionsMenuExtensionButton"></i><span>状态栏侧边栏</span>';
+  const open = (e) => {
+    if (e) {
+      e.preventDefault();
+      e.stopPropagation();
+    }
+    try {
+      menu.style.display = 'none';
+    } catch (err) {}
+    openPanel();
   };
-  ensure();
+  item.addEventListener('click', open);
+  item.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' || e.key === ' ') open(e);
+  });
+  return item;
+}
+
+function watchMenu(menu) {
   try {
     const Obs = hostWin.MutationObserver || MutationObserver;
-    if (Obs && hostDoc.body) {
-      menuObserver = new Obs(() => {
-        if (!hostDoc.getElementById(MENU_SETTINGS_ID) && hostDoc.getElementById('extensionsMenu')) ensure();
-      });
-      menuObserver.observe(hostDoc.body, { childList: true, subtree: true });
+    if (!Obs || !menu) return;
+    if (menuObserver) menuObserver.disconnect();
+    menuObserver = new Obs(() => {
+      if (disposed) return;
+      if (!menu.isConnected) {
+        // 菜单节点被整体替换：重新找新的 #extensionsMenu
+        const m = hostDoc.getElementById('extensionsMenu');
+        if (m && m !== menu) ensureMenuEntry();
+        return;
+      }
+      if (!menu.querySelector('#' + MENU_SETTINGS_ID)) ensureMenuEntry();
+    });
+    menuObserver.observe(menu, { childList: true });
+    menuWatchedEl = menu;
+  } catch (e) {}
+}
+
+function ensureMenuEntry() {
+  if (disposed) return true;
+  let menu = null;
+  try {
+    menu = hostDoc.getElementById('extensionsMenu');
+  } catch (e) {
+    return false;
+  }
+  if (!menu) return false;
+  if (!menu.querySelector('#' + MENU_SETTINGS_ID)) {
+    menu.insertBefore(buildMenuEntry(menu), menu.firstChild);
+  }
+  if (!menuObserver || menuWatchedEl !== menu) watchMenu(menu);
+  return true;
+}
+
+function mountMenuEntry() {
+  if (ensureMenuEntry()) return;
+  try {
+    if (hostDoc.readyState === 'loading') {
+      hostDoc.addEventListener('DOMContentLoaded', () => { if (!disposed) ensureMenuEntry(); }, { once: true });
     }
   } catch (e) {}
+  if (menuRetry) return;
+  let tries = 0;
   menuRetry = hostWin.setInterval(() => {
-    if (disposed || ensure()) {
-      try {
-        hostWin.clearInterval(menuRetry);
-      } catch (e) {}
+    if (disposed || ensureMenuEntry()) {
+      try { hostWin.clearInterval(menuRetry); } catch (e) {}
+      menuRetry = 0;
+      return;
+    }
+    tries += 1;
+    if (tries >= 20) {
+      // 约 3 秒还没等到菜单节点：停掉定时器，之后由点击 / 聚焦 / 切聊天等生命周期信号顺带补注入
+      try { hostWin.clearInterval(menuRetry); } catch (e) {}
       menuRetry = 0;
     }
-  }, 900);
+  }, 150);
 }

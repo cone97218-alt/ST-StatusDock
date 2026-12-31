@@ -78,6 +78,8 @@ function dispose() {
   try {
     if (menuObserver) menuObserver.disconnect();
   } catch (e) {}
+  menuObserver = null;
+  menuWatchedEl = null;
   unhookTavernEvents();
   dockState.inited = false;
   try {
