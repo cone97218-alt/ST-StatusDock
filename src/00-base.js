@@ -16,6 +16,17 @@ const hostWin = (() => {
 })();
 const hostDoc = hostWin.document;
 
+
+/* 酒馆助手脚本 iframe 重载时注入的「清理保护器」会给 window.parent.document.createElement 创建的元素打上
+   data-th-iframe-id 标记，并在 iframe 卸载时把所有带同一标记的元素删掉。同一脚本重载时新旧 iframe 的 id 相同，
+   旧 iframe 的延迟清理会把新实例刚注入的菜单入口 / 样式 / 界面一并删掉。这里创建后立刻摘掉标记，
+   本脚本创建的元素只由自己的 dispose 管理。 */
+function hostCreate(tag) {
+  const el = hostDoc.createElement(tag);
+  try { if (el && el.removeAttribute) el.removeAttribute('data-th-iframe-id'); } catch (e) {}
+  return el;
+}
+
 let disposed = false;
 const timers = new Set();
 

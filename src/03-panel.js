@@ -375,7 +375,7 @@ function updateSourceSelectionUi() {
       if (enabledMap[name]) {
         if (offTag) offTag.remove();
       } else if (nameEl && !offTag) {
-        offTag = hostDoc.createElement('span');
+        offTag = hostCreate('span');
         offTag.className = 'st-sd-tag off';
         offTag.textContent = '当前停用';
         nameEl.appendChild(offTag);
@@ -599,7 +599,7 @@ function foldHeadHtml(key, title, chipId, chipText, extraTools) {
 
 function ensurePanel() {
   if (panelEl && panelEl.isConnected) return panelEl;
-  const el = hostDoc.createElement('div');
+  const el = hostCreate('div');
   el.id = 'st-status-dock-panel';
   el.setAttribute('data-panel-theme', settings.panelTheme === 'light' ? 'light' : 'dark');
   el.innerHTML =
@@ -875,21 +875,30 @@ async function doCheckUpdate(btn) {
   }
 }
 
-/* ---- 魔法棒菜单入口：启动即注入，独立于聊天生命周期 ----
-   以前只在进入角色卡后的 mountDockApp 里调用，并靠「body 全子树 MutationObserver + 900ms 轮询」兜底：
-   - 脚本在聊天界面就绪之后才加载、新开空聊天（welcome 页被当成主界面）、CHAT_CHANGED 早于脚本注册时，
-     入口会一直缺失，只能去酒馆助手把脚本重开一次；而且它排在挂载的重活（整份主题 CSS、面板 DOM）后面，出现得慢；
-   - 观察 body 全子树时，流式输出每个 token 都会触发回调（每次还做两次 getElementById）。
-   现在：启动（以及 DOMContentLoaded）立即注入；只观察菜单节点自身的 childList（不递归），被外部清掉时立刻补回；
-   菜单节点尚未解析出来时做少量有界重试（约 3 秒），之后交给生命周期信号顺带补注入，不挂常驻定时器。 */
+/* ---- 魔法棒菜单入口：启动即注入 + 多层自愈 ----
+   入口挂在酒馆的 #extensionsMenu 上。酒馆助手脚本 iframe 重载时注入的「清理保护器」会按 iframe 标记移除旧 iframe 创建的 DOM，
+   其它脚本 / 酒馆助手 Vue Teleport 也可能重建或清空菜单节点（切换角色卡、刷新脚本、切换预设时都可能发生），
+   只靠单次注入 + 观察菜单节点自身，一旦菜单节点被整体替换或旧实例清理晚于新实例启动，入口就会消失。现在：
+   1) 启动（及 DOMContentLoaded）立即注入；入口带实例归属标记，只在脚本销毁时由创建它的实例移除，旧实例清理不会误删新入口；
+   2) 同时观察菜单节点、菜单父节点、body 直接子节点（都只 childList 浅层，不递归），节点被替换 / 被清空都能立刻补回；
+   3) 点击 / 按键捕获阶段（打开魔法棒之前）先补一次；另有 1.2s 低频守卫（页面不可见时直接跳过），只做一次 isConnected 检查，
+      即使所有观察者都失效也能很快自愈；平时不写 DOM、不触发重排。 */
+const INSTANCE_ID = 'sd-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
 let menuWatchedEl = null;
+let menuParentObserver = null;
+let menuBodyObserver = null;
+let menuItemEl = null;
+let menuGuardTimer = 0;
 
 function buildMenuEntry(menu) {
-  const item = hostDoc.createElement('div');
+  const item = hostCreate('div');
   item.id = MENU_SETTINGS_ID;
   item.className = 'list-group-item flex-container flexGap5 interactable';
   item.tabIndex = 0;
   item.setAttribute('role', 'button');
+  item.setAttribute('data-sd-owner', INSTANCE_ID);
+  item.__sdOwner = INSTANCE_ID;
+  item.__sdAlive = true;
   item.title = '状态栏侧边栏设置';
   item.innerHTML = '<i class="fa-solid fa-table-columns extensionsMenuExtensionButton"></i><span>状态栏侧边栏</span>';
   const open = (e) => {
@@ -909,22 +918,32 @@ function buildMenuEntry(menu) {
   return item;
 }
 
+function menuSelfHeal() {
+  if (disposed) return;
+  try { ensureMenuEntry(); } catch (e) {}
+}
+
 function watchMenu(menu) {
   try {
     const Obs = hostWin.MutationObserver || MutationObserver;
     if (!Obs || !menu) return;
     if (menuObserver) menuObserver.disconnect();
-    menuObserver = new Obs(() => {
-      if (disposed) return;
-      if (!menu.isConnected) {
-        // 菜单节点被整体替换：重新找新的 #extensionsMenu
-        const m = hostDoc.getElementById('extensionsMenu');
-        if (m && m !== menu) ensureMenuEntry();
-        return;
-      }
-      if (!menu.querySelector('#' + MENU_SETTINGS_ID)) ensureMenuEntry();
-    });
+    menuObserver = new Obs(menuSelfHeal);
     menuObserver.observe(menu, { childList: true });
+    if (menuParentObserver) {
+      menuParentObserver.disconnect();
+      menuParentObserver = null;
+    }
+    const parent = menu.parentNode;
+    if (parent && parent !== hostDoc.body) {
+      menuParentObserver = new Obs(menuSelfHeal);
+      menuParentObserver.observe(parent, { childList: true });
+    }
+    if (!menuBodyObserver && hostDoc.body) {
+      // 只观察 body 的直接子节点变化（菜单容器被整体换掉时兜底），流式输出改的是深层节点，不会触发
+      menuBodyObserver = new Obs(menuSelfHeal);
+      menuBodyObserver.observe(hostDoc.body, { childList: true });
+    }
     menuWatchedEl = menu;
   } catch (e) {}
 }
@@ -938,18 +957,62 @@ function ensureMenuEntry() {
     return false;
   }
   if (!menu) return false;
-  if (!menu.querySelector('#' + MENU_SETTINGS_ID)) {
-    menu.insertBefore(buildMenuEntry(menu), menu.firstChild);
+  let item = null;
+  try { item = menu.querySelector('#' + MENU_SETTINGS_ID); } catch (e) {}
+  if (!item || item.__sdOwner !== INSTANCE_ID) {
+    if (item && item.__sdAlive !== false) {
+      // 另一个仍在运行的实例（例如热更新后刚启动的新实例）已经注入：让给它，不互抢
+      menuItemEl = item;
+      return true;
+    }
+    if (item) {
+      try { item.remove(); } catch (e) {}
+    }
+    const fresh = buildMenuEntry(menu);
+    try { menu.insertBefore(fresh, menu.firstChild); } catch (e) {}
+    menuItemEl = fresh;
+  } else {
+    item.__sdAlive = true;
+    menuItemEl = item;
   }
   if (!menuObserver || menuWatchedEl !== menu) watchMenu(menu);
   return true;
 }
 
+function startMenuGuard() {
+  if (menuGuardTimer || disposed) return;
+  menuGuardTimer = hostWin.setInterval(() => {
+    if (disposed) {
+      stopMenuGuard();
+      return;
+    }
+    try {
+      if (hostDoc.visibilityState === 'hidden') return;
+      // 清理保护器在旧 iframe 卸载时会把宿主上的全局引用还原掉：本实例还活着就补回来
+      if (apiRef && hostWin.__ST_STATUS_DOCK__ === undefined) hostWin.__ST_STATUS_DOCK__ = apiRef;
+      if (hostWin.__ST_STATUS_DOCK_DISPOSE__ === undefined) hostWin.__ST_STATUS_DOCK_DISPOSE__ = dispose;
+      if (lifecycle.mounted && !hostDoc.getElementById(STYLE_ID)) {
+        // 样式 / 界面被外部清理（如旧 iframe 延迟清理）连根删掉了：整套重建
+        try { unmountDockApp(); } catch (e) {}
+        try { syncLifecycle(); } catch (e) {}
+      }
+      if (!menuItemEl || !menuItemEl.isConnected) ensureMenuEntry();
+    } catch (e) {}
+  }, 1200);
+}
+
+function stopMenuGuard() {
+  if (!menuGuardTimer) return;
+  try { hostWin.clearInterval(menuGuardTimer); } catch (e) {}
+  menuGuardTimer = 0;
+}
+
 function mountMenuEntry() {
+  startMenuGuard();
   if (ensureMenuEntry()) return;
   try {
     if (hostDoc.readyState === 'loading') {
-      hostDoc.addEventListener('DOMContentLoaded', () => { if (!disposed) ensureMenuEntry(); }, { once: true });
+      hostDoc.addEventListener('DOMContentLoaded', menuSelfHeal, { once: true });
     }
   } catch (e) {}
   if (menuRetry) return;
@@ -962,7 +1025,7 @@ function mountMenuEntry() {
     }
     tries += 1;
     if (tries >= 20) {
-      // 约 3 秒还没等到菜单节点：停掉定时器，之后由点击 / 聚焦 / 切聊天等生命周期信号顺带补注入
+      // 约 3 秒还没等到菜单节点：停掉定时重试，交给点击 / 守卫 / 生命周期信号继续补注入
       try { hostWin.clearInterval(menuRetry); } catch (e) {}
       menuRetry = 0;
     }

@@ -354,7 +354,7 @@ function installTabDrag(tab) {
 function ensureDockDom() {
   if (!dockState.tab) {
     dockState.tabPos = loadTabPos();
-    const tab = hostDoc.createElement('button');
+    const tab = hostCreate('button');
     tab.id = 'st-status-dock-tab';
     tab.type = 'button';
     tab.title = '展开状态栏（可拖动到左/右边缘）';
@@ -374,14 +374,14 @@ function ensureDockDom() {
     applyTabPosition();
   }
   if (!dockState.scrim) {
-    const scrim = hostDoc.createElement('div');
+    const scrim = hostCreate('div');
     scrim.id = 'st-status-dock-scrim';
     scrim.addEventListener('click', () => closeDock());
     (hostDoc.body || hostDoc.documentElement).appendChild(scrim);
     dockState.scrim = scrim;
   }
   if (!dockState.pane) {
-    const pane = hostDoc.createElement('div');
+    const pane = hostCreate('div');
     pane.id = 'st-status-dock-pane';
     pane.innerHTML = '<div class="st-sd-tabs st-sd-tabs-off" role="tablist"></div><div class="st-sd-stack"></div><button type="button" class="st-sd-refresh" title="重新读取变量并刷新状态栏" aria-label="刷新状态栏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M20 11a8 8 0 1 0-2.3 5.7"/><path d="M20 4.5V11h-6.2"/></svg></button><button type="button" class="st-sd-close" title="收起状态栏（Esc）" aria-label="收起状态栏"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14.5 5.5L8 12l6.5 6.5"/></svg></button>';
     pane.querySelector('.st-sd-close').addEventListener('click', () => closeDock());
@@ -516,7 +516,7 @@ function updateHideCss() {
   dockState.hideCss = css;
   let el = hostDoc.getElementById(HIDE_STYLE_ID);
   if (!el) {
-    el = hostDoc.createElement('style');
+    el = hostCreate('style');
     el.id = HIDE_STYLE_ID;
     (hostDoc.head || hostDoc.documentElement).appendChild(el);
   }
@@ -558,7 +558,7 @@ function watchFrameResize(frame, item) {
 }
 
 function createFrame(item, doc, isSwap) {
-  const frame = hostDoc.createElement('iframe');
+  const frame = hostCreate('iframe');
   // 每次重建发一个序号：连续触发多次刷新时，先创建但后加载完的旧帧不能把新帧顶掉（否则会停在旧楼层的快照上）
   const seq = (item.frameSeq = (item.frameSeq || 0) + 1);
   frame.className = 'st-sd-frame';
@@ -675,15 +675,15 @@ function syncTabs(visibleNames) {
   el.innerHTML = '';
   visibleNames.forEach((n) => {
     const on = n === dockState.active;
-    const b = hostDoc.createElement('button');
+    const b = hostCreate('button');
     b.type = 'button';
     b.className = 'st-sd-tab' + (on ? ' on' : '');
     b.setAttribute('role', 'tab');
     b.setAttribute('aria-selected', on ? 'true' : 'false');
     b.title = n;
-    const dot = hostDoc.createElement('span');
+    const dot = hostCreate('span');
     dot.className = 'st-sd-tab-dot';
-    const txt = hostDoc.createElement('span');
+    const txt = hostCreate('span');
     txt.className = 'st-sd-tab-txt';
     txt.textContent = tabTitle(n);
     b.appendChild(dot);
@@ -846,7 +846,7 @@ function prewarmNeighbor(item, cand, snapshot, flags, flagsKey) {
   dropWarm(item);
   const doc = buildSourceDoc(htmlK, flags);
   if (!doc) return;
-  const frame = hostDoc.createElement('iframe');
+  const frame = hostCreate('iframe');
   frame.className = 'st-sd-frame st-sd-warm';
   frame.setAttribute('allowtransparency', 'true');
   frame.setAttribute('tabindex', '-1');
@@ -867,7 +867,7 @@ function setFloorNote(text) {
     return;
   }
   if (!el) {
-    el = hostDoc.createElement('div');
+    el = hostCreate('div');
     el.className = 'st-sd-floor-note';
     stack.insertBefore(el, stack.firstChild);
   }
@@ -927,7 +927,7 @@ function renderDockCore() {
     syncTabs([]);
     let hint = stack.querySelector('.st-sd-empty-hint');
     if (!hint) {
-      hint = hostDoc.createElement('div');
+      hint = hostCreate('div');
       hint.className = 'st-sd-empty-hint';
       stack.appendChild(hint);
     }
@@ -1011,7 +1011,7 @@ function renderDockCore() {
     const html = v.html;
     let item = dockState.items[cand.name];
     if (!item) {
-      const wrap = hostDoc.createElement('div');
+      const wrap = hostCreate('div');
       wrap.className = 'st-sd-item';
       wrap.setAttribute('data-src', cand.name);
       stack.appendChild(wrap);
@@ -1587,11 +1587,15 @@ function scheduleLifecycleCheck() {
 }
 
 function onLifecycleSignal() {
-  // 顺带补注入魔法棒入口：万一启动时 #extensionsMenu 还没解析出来，这里廉价地补一次（一次 getElementById）
-  if (!menuObserver) {
-    try { ensureMenuEntry(); } catch (e) {}
-  }
+  // 顺带自愈一次魔法棒入口（一次 getElementById，入口在就什么都不做）
+  menuSelfHeal();
   scheduleLifecycleCheck();
+}
+
+/* 打开魔法棒之前的捕获阶段守卫：即使入口刚被外部清掉，也会在菜单弹出之前补回来（比 pointerup 更早） */
+function onMenuGuard() {
+  if (disposed) return;
+  if (!menuItemEl || !menuItemEl.isConnected) menuSelfHeal();
 }
 
 /* 启动时聊天/角色可能还在异步加载（脚本早于 CHAT_CHANGED 执行完）：
@@ -1613,9 +1617,7 @@ function startBootProbe() {
       return;
     }
     bootProbeCount += 1;
-    if (!menuObserver) {
-      try { ensureMenuEntry(); } catch (e) {}
-    }
+    menuSelfHeal();
     syncLifecycle();
     if (lifecycle.mounted || bootProbeCount >= 30) stopBootProbe();
   }, 150);
@@ -1645,9 +1647,15 @@ function startLifecycle() {
   try { hostWin.addEventListener('focus', onLifecycleSignal); } catch (e) {}
   try { hostWin.addEventListener('popstate', onLifecycleSignal); } catch (e) {}
   try { hostDoc.addEventListener('pointerup', onLifecycleSignal, true); } catch (e) {}
+  // 点击 / 按键捕获阶段先保入口：用户点魔法棒或按快捷键时，入口一定已经在菜单里
+  try { hostDoc.addEventListener('pointerdown', onMenuGuard, true); } catch (e) {}
+  try { hostDoc.addEventListener('click', onMenuGuard, true); } catch (e) {}
+  try { hostDoc.addEventListener('keydown', onMenuGuard, true); } catch (e) {}
   try { hostWin.addEventListener('pagehide', onHostPageHide); } catch (e) {}
   try { window.addEventListener('pagehide', onHostPageHide); } catch (e) {}
   try { hostWin.addEventListener('beforeunload', onHostPageHide); } catch (e) {}
+  try { hostWin.addEventListener('pageshow', onHostPageShow); } catch (e) {}
+  try { window.addEventListener('pageshow', onHostPageShow); } catch (e) {}
   if (!lifecycle.mounted) startBootProbe();
 }
 
@@ -1662,13 +1670,32 @@ function stopLifecycle() {
   try { hostWin.removeEventListener('focus', onLifecycleSignal); } catch (e) {}
   try { hostWin.removeEventListener('popstate', onLifecycleSignal); } catch (e) {}
   try { hostDoc.removeEventListener('pointerup', onLifecycleSignal, true); } catch (e) {}
+  try { hostDoc.removeEventListener('pointerdown', onMenuGuard, true); } catch (e) {}
+  try { hostDoc.removeEventListener('click', onMenuGuard, true); } catch (e) {}
+  try { hostDoc.removeEventListener('keydown', onMenuGuard, true); } catch (e) {}
   try { hostWin.removeEventListener('pagehide', onHostPageHide); } catch (e) {}
   try { window.removeEventListener('pagehide', onHostPageHide); } catch (e) {}
   try { hostWin.removeEventListener('beforeunload', onHostPageHide); } catch (e) {}
+  try { hostWin.removeEventListener('pageshow', onHostPageShow); } catch (e) {}
+  try { window.removeEventListener('pageshow', onHostPageShow); } catch (e) {}
 }
 
-function onHostPageHide() {
+function onHostPageHide(e) {
   // 脚本被卸载 / 酒馆页面关闭：还原正则并清掉界面
   if (disposed) return;
+  // 进 bfcache 的 pagehide（persisted=true）：页面可能从缓存恢复而不会重新执行脚本，这里不能销毁
+  if (e && e.persisted) return;
   dispose();
+}
+
+function onHostPageShow(e) {
+  if (disposed) return;
+  if (e && e.persisted) {
+    // 从 bfcache 恢复：酒馆助手的清理保护器在 pagehide 时可能已经把父窗口里本脚本创建的 DOM 清掉了，
+    // 这里重建界面与菜单入口（脚本本身没有被重新执行）
+    try { unmountDockApp(); } catch (err) {}
+    try { mountMenuEntry(); } catch (err) {}
+    try { syncLifecycle(); } catch (err) {}
+  }
+  menuSelfHeal();
 }

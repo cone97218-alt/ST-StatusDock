@@ -4,14 +4,14 @@ let apiRef = null;
 function ensureHostStyle() {
   let el = hostDoc.getElementById(STYLE_ID);
   if (!el) {
-    el = hostDoc.createElement('style');
+    el = hostCreate('style');
     el.id = STYLE_ID;
     (hostDoc.head || hostDoc.documentElement).appendChild(el);
     el.textContent = PANEL_CSS + dockCssFull();
   }
   // 动态的「隐藏正文原状态栏」CSS 单独放一个小 style 里，改它时不用重新解析整份主题样式（几十 KB + 内嵌底纹图）
   if (!hostDoc.getElementById(HIDE_STYLE_ID)) {
-    const hs = hostDoc.createElement('style');
+    const hs = hostCreate('style');
     hs.id = HIDE_STYLE_ID;
     (hostDoc.head || hostDoc.documentElement).appendChild(hs);
   }
@@ -76,10 +76,26 @@ function dispose() {
     dockState.fitTimer = 0;
   }
   try {
+    stopMenuGuard();
     if (menuObserver) menuObserver.disconnect();
+    if (menuParentObserver) menuParentObserver.disconnect();
+    if (menuBodyObserver) menuBodyObserver.disconnect();
   } catch (e) {}
   menuObserver = null;
+  menuParentObserver = null;
+  menuBodyObserver = null;
   menuWatchedEl = null;
+  try {
+    // 只移除本实例自己创建的菜单入口：旧实例延迟清理时不能把新实例刚注入的入口误删
+    if (menuItemEl) {
+      menuItemEl.__sdAlive = false;
+      if (menuItemEl.__sdOwner === INSTANCE_ID) {
+        const parent = menuItemEl.parentNode;
+        if (parent) parent.removeChild(menuItemEl);
+      }
+    }
+  } catch (e) {}
+  menuItemEl = null;
   unhookTavernEvents();
   dockState.inited = false;
   try {
@@ -110,7 +126,6 @@ function dispose() {
   } catch (e) {}
   try {
     [STYLE_ID, HIDE_STYLE_ID, 'st-status-dock-panel', 'st-status-dock-tab', 'st-status-dock-scrim', 'st-status-dock-pane']
-      .concat(MENU_IDS)
       .forEach((id) => {
         const n = hostDoc.getElementById(id);
         if (n) n.remove();
